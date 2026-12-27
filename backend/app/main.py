@@ -1,0 +1,1121 @@
+from __future__ import annotations
+
+import asyncio
+import csv
+import hmac
+import html as html_lib
+import io
+import json
+import logging
+import re
+import time
+from collections import defaultdict
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from fastapi import Depends, FastAPI, Query, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.staticfiles import StaticFiles
+from pydantic import ValidationError
+from starlette.exceptions import HTTPException as StarletteHTTPException
+
+from . import __version__
+from .config import Settings
+from .db import Database
+from .demo_data import DEMO_WORKSPACE, demo_user, seed_demo
+from .errors import AppError, UpstreamError
+from .models import LinkCreate, SessionCreate, WorkspaceSettings
+from .pingcode import PingCodeClient
+from .planning import (
+    build_board,
+    resolve_role,
+    summarize_item,
+)
+from .security import (
+    TokenCipher,
+    hash_secret,
+    new_secret,
+    normalize_base_url,
+    workspace_key_for,
+)
+
+logger = logging.getLogger("traceboard")
+COOKIE_NAME = "traceboard_session"
+
+
+def _error_body(code: str, message: str, details: Any = None) -> dict[str, Any]:
+    error: dict[str, Any] = {"code": code, "message": message}
+    if details is not None:
+        error["details"] = details
+    return {"error": error}
+
+
+def _public_user(raw: dict[str, Any]) -> dict[str, Any]:
+    display = raw.get("display_name") or raw.get("name") or raw.get("email") or "PingCode 用户"
+    return {
+        "id": str(raw.get("id") or ""),
+        "name": str(display),
+        "username": str(raw.get("name") or ""),
+        "email": raw.get("email") if isinstance(raw.get("email"), str) else None,
+    }
+
+
+def _project_public(project: dict[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in project.items() if not key.startswith("_")}
+
+
+def _strip_html(raw: Any) -> str:
+    if not isinstance(raw, str):
+        return ""
+    without_tags = re.sub(r"<[^>]+>", " ", raw)
+    return re.sub(r"\s+", " ", html_lib.unescape(without_tags)).strip()
+
+
+def _normalise_relation(raw: dict[str, Any]) -> dict[str, Any] | None:
+    """Flatten a PingCode relation response into a direction-neutral row."""
+
+    principal_type = raw.get("principal_type")
+    target_type = raw.get("target_type")
+    principal = raw.get("principal") if isinstance(raw.get("principal"), dict) else {}
+    target = raw.get("target") if isinstance(raw.get("target"), dict) else {}
+    principal_id = str(principal.get("id") or raw.get("principal_id") or "")
+    target_id = str(target.get("id") or raw.get("target_id") or "")
+    if not principal_type or not target_type or not principal_id or not target_id:
+        return None
+    relation_id = str(
+        raw.get("id")
+        or raw.get("relation_id")
+        or f"{principal_type}:{principal_id}:{target_type}:{target_id}"
+    )
+    return {
+        "relation_id": relation_id,
+        "principal_type": str(principal_type),
+        "principal_id": principal_id,
+        "target_type": str(target_type),
+        "target_id": target_id,
+        "payload": raw,
+    }
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    settings = settings or Settings.from_env()
+    settings.data_dir.mkdir(parents=True, exist_ok=True)
+    db = Database(settings.data_dir / "traceboard.sqlite3")
+    cipher = TokenCipher(settings.data_dir, settings.app_secret)
+    session_ttl_seconds = max(1, settings.session_ttl_hours) * 3600
+
+    app = FastAPI(
+        title="Traceboard API",
+        description="Scrum 计划看板：PingCode 跨项目需求追溯与排期校验。",
+        version=__version__,
+        docs_url=None,
+        redoc_url=None,
+        openapi_url="/api/openapi.json",
+    )
+    app.state.settings = settings
+    app.state.db = db
+    app.state.cipher = cipher
+    app.state.sync_locks = {}
+
+    @app.middleware("http")
+    async def security_headers(request: Request, call_next):
+        response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        response.headers.setdefault(
+            "Permissions-Policy", "camera=(), microphone=(), geolocation=()"
+        )
+        response.headers.setdefault(
+            "Content-Security-Policy",
+            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+            "img-src 'self' data:; font-src 'self' data:; connect-src 'self'; "
+            "object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'",
+        )
+        if request.url.path.startswith("/api/"):
+            response.headers.setdefault("Cache-Control", "no-store")
+        return response
+
+    # -------------------------------------------------------------- error mapping
+    @app.exception_handler(AppError)
+    async def handle_app_error(request: Request, exc: AppError) -> JSONResponse:
+        return JSONResponse(
+            status_code=exc.status_code,
+            content=_error_body(exc.code, exc.message, exc.details),
+        )
+
+    @app.exception_handler(RequestValidationError)
+    async def handle_request_validation(
+        request: Request, exc: RequestValidationError
+    ) -> JSONResponse:
+        # Deliberately do not include exc.errors()["input"]: it can contain a PAT.
+        safe_errors = [
+            {"loc": list(error.get("loc", [])), "msg": error.get("msg", "参数不合法"), "type": error.get("type", "value_error")}
+            for error in exc.errors()
+        ]
+        return JSONResponse(
+            status_code=422,
+            content=_error_body("VALIDATION_ERROR", "请求参数不合法，请检查后重试。", safe_errors),
+        )
+
+    @app.exception_handler(StarletteHTTPException)
+    async def handle_http_error(request: Request, exc: StarletteHTTPException) -> JSONResponse:
+        if exc.status_code == 404:
+            return JSONResponse(status_code=404, content=_error_body("NOT_FOUND", "请求的资源不存在。"))
+        return JSONResponse(
+            status_code=exc.status_code,
+            content=_error_body("HTTP_ERROR", str(exc.detail or "请求失败。")),
+        )
+
+    @app.exception_handler(Exception)
+    async def handle_unexpected(request: Request, exc: Exception) -> JSONResponse:
+        logger.exception("Unhandled error on %s %s", request.method, request.url.path)
+        return JSONResponse(
+            status_code=500,
+            content=_error_body("INTERNAL_ERROR", "服务器内部错误，请稍后重试或查看服务端日志。"),
+        )
+
+    # ------------------------------------------------------------------ sessions
+    def read_session(request: Request) -> tuple[str, dict[str, Any]]:
+        raw = request.cookies.get(COOKIE_NAME)
+        if not raw:
+            raise AppError(401, "SESSION_REQUIRED", "请先使用 PingCode 个人访问令牌登录。")
+        token_hash = hash_secret(raw)
+        record = db.get_session(token_hash)
+        if not record:
+            raise AppError(401, "SESSION_REQUIRED", "会话已过期，请重新登录。")
+        try:
+            payload = json.loads(cipher.decrypt(record["sealed"]))
+        except (AppError, json.JSONDecodeError, TypeError) as exc:
+            db.delete_session(token_hash)
+            raise AppError(401, "SESSION_INVALID", "会话已失效，请重新登录。") from exc
+        if not isinstance(payload, dict):
+            db.delete_session(token_hash)
+            raise AppError(401, "SESSION_INVALID", "会话数据无效，请重新登录。")
+        return token_hash, payload
+
+    def current_session(request: Request) -> dict[str, Any]:
+        _, payload = read_session(request)
+        if request.method not in {"GET", "HEAD", "OPTIONS"}:
+            supplied = request.headers.get("x-csrf-token", "")
+            expected = str(payload.get("csrf") or "")
+            if not expected or not hmac.compare_digest(supplied, expected):
+                raise AppError(403, "CSRF_INVALID", "请求校验失败，请刷新页面后重试。")
+        return payload
+
+    def default_base_url() -> str:
+        try:
+            return normalize_base_url(settings.pingcode_base_url)
+        except AppError:
+            return settings.pingcode_base_url
+
+    def unauth_payload() -> dict[str, Any]:
+        return {
+            "authenticated": False,
+            "allow_demo": settings.allow_demo,
+            "default_base_url": default_base_url(),
+        }
+
+    def session_public(payload: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "authenticated": True,
+            "user": payload["user"],
+            "demo": bool(payload.get("demo")),
+            "base_url": payload.get("base_url"),
+            "csrf_token": payload["csrf"],
+            "workspace": db.workspace_meta(payload["workspace_key"]),
+            "allow_demo": settings.allow_demo,
+            "timezone": settings.plan_timezone,
+        }
+
+    def set_session_cookie(response: Response, raw_token: str) -> None:
+        response.set_cookie(
+            key=COOKIE_NAME,
+            value=raw_token,
+            max_age=session_ttl_seconds,
+            httponly=True,
+            secure=settings.cookie_secure,
+            samesite="lax",
+            path="/",
+        )
+
+    def clear_session_cookie(response: Response) -> None:
+        response.delete_cookie(key=COOKIE_NAME, path="/")
+
+    def create_session_response(payload: dict[str, Any]) -> JSONResponse:
+        raw_value = new_secret(36)
+        payload = {
+            **payload,
+            "csrf": new_secret(24),
+            "created_at": time.time(),
+        }
+        sealed = cipher.encrypt(json.dumps(payload, ensure_ascii=False))
+        db.create_session(
+            hash_secret(raw_value), sealed, time.time() + session_ttl_seconds
+        )
+        response = JSONResponse(session_public(payload))
+        set_session_cookie(response, raw_value)
+        return response
+
+    def new_client(payload: dict[str, Any]) -> PingCodeClient:
+        return PingCodeClient(
+            payload["base_url"],
+            payload["token"],
+            timeout=settings.pingcode_timeout_seconds,
+            max_retries=settings.pingcode_max_retries,
+        )
+
+    # ----------------------------------------------------------------------- auth
+    @app.get("/api/health")
+    def health() -> dict[str, Any]:
+        return {"status": "ok", "version": __version__, "service": "traceboard"}
+
+    @app.get("/api/session")
+    def get_session(request: Request) -> JSONResponse:
+        raw = request.cookies.get(COOKIE_NAME)
+        if not raw:
+            return JSONResponse(unauth_payload())
+        record = db.get_session(hash_secret(raw))
+        if not record:
+            response = JSONResponse(unauth_payload())
+            clear_session_cookie(response)
+            return response
+        try:
+            payload = json.loads(cipher.decrypt(record["sealed"]))
+        except (AppError, json.JSONDecodeError, TypeError):
+            db.delete_session(hash_secret(raw))
+            response = JSONResponse(unauth_payload())
+            clear_session_cookie(response)
+            return response
+        return JSONResponse(session_public(payload))
+
+    @app.post("/api/session")
+    async def login(body: SessionCreate) -> JSONResponse:
+        token = body.token.strip()
+        base_url = normalize_base_url(body.base_url or settings.pingcode_base_url)
+        async with PingCodeClient(
+            base_url,
+            token,
+            timeout=settings.pingcode_timeout_seconds,
+            max_retries=settings.pingcode_max_retries,
+        ) as client:
+            myself = await client.myself()
+        db.purge_expired_sessions()
+        workspace_key = workspace_key_for(base_url)
+        db.ensure_workspace(workspace_key)
+        payload = {
+            "token": token,
+            "base_url": base_url,
+            "workspace_key": workspace_key,
+            "demo": False,
+            "user": _public_user(myself),
+        }
+        return create_session_response(payload)
+
+    @app.post("/api/session/demo")
+    def demo_login() -> JSONResponse:
+        if not settings.allow_demo:
+            raise AppError(404, "DEMO_DISABLED", "演示工作区已关闭，请使用 PingCode 个人访问令牌登录。")
+        seed_demo(db, DEMO_WORKSPACE)
+        db.purge_expired_sessions()
+        payload = {
+            "token": "",
+            "base_url": "demo://local",
+            "workspace_key": DEMO_WORKSPACE,
+            "demo": True,
+            "user": _public_user(demo_user()),
+        }
+        return create_session_response(payload)
+
+    @app.delete("/api/session")
+    def logout(
+        request: Request, session: dict[str, Any] = Depends(current_session)
+    ) -> JSONResponse:
+        raw = request.cookies.get(COOKIE_NAME)
+        if raw:
+            db.delete_session(hash_secret(raw))
+        response = JSONResponse({"ok": True})
+        clear_session_cookie(response)
+        return response
+
+    # -------------------------------------------------------------------- catalog
+    def normalize_project(raw: dict[str, Any], types: list[dict[str, Any]]) -> dict[str, Any]:
+        clean_types = [
+            {
+                "id": str(item.get("id") or ""),
+                "name": str(item.get("name") or "未命名类型"),
+                "group": str(item.get("group") or ""),
+            }
+            for item in types
+            if isinstance(item, dict) and item.get("id")
+        ]
+        return {
+            "id": str(raw.get("id") or ""),
+            "name": str(raw.get("name") or "未命名项目"),
+            "identifier": str(raw.get("identifier") or ""),
+            "color": str(raw.get("color") or "#6D7F76"),
+            "template_type": str(raw.get("template_type") or ""),
+            "is_archived": int(raw.get("is_archived") or 0),
+            "is_deleted": int(raw.get("is_deleted") or 0),
+            "types": clean_types,
+        }
+
+    def normalize_ship_product(raw: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "id": str(raw.get("id") or ""),
+            "name": str(raw.get("name") or "未命名产品"),
+            "identifier": str(raw.get("identifier") or ""),
+            "description": str(raw.get("description") or ""),
+            "color": str(raw.get("color") or "#3F6FA6"),
+            "is_archived": int(raw.get("is_archived") or 0),
+            "is_deleted": int(raw.get("is_deleted") or 0),
+        }
+
+    async def fetch_catalog(
+        session: dict[str, Any],
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], float]:
+        client = new_client(session)
+        async with client:
+            raw_projects = await client.list_projects()
+            raw_projects = [
+                item for item in raw_projects if isinstance(item, dict) and item.get("id")
+            ]
+            raw_products = await client.get_all("/v2/ship/products")
+            raw_products = [
+                item for item in raw_products if isinstance(item, dict) and item.get("id")
+            ]
+            semaphore = asyncio.Semaphore(4)
+
+            async def load_types(project_id: str) -> list[dict[str, Any]]:
+                async with semaphore:
+                    return await client.list_workitem_types(project_id)
+
+            ids = [str(item["id"]) for item in raw_projects]
+            results = await asyncio.gather(
+                *(load_types(project_id) for project_id in ids),
+                return_exceptions=True,
+            )
+        projects: list[dict[str, Any]] = []
+        for raw, result in zip(raw_projects, results):
+            if isinstance(result, BaseException):
+                if isinstance(result, (AppError, UpstreamError)):
+                    raise result
+                raise UpstreamError(502, "PINGCODE_BAD_RESPONSE", "读取工作项类型失败。") from result
+            projects.append(normalize_project(raw, result if isinstance(result, list) else []))
+        products = [normalize_ship_product(item) for item in raw_products]
+        now = time.time()
+        db.save_catalog(session["workspace_key"], projects, now)
+        db.save_ship_products(session["workspace_key"], products, now)
+        return projects, products, now
+
+    @app.get("/api/catalog")
+    async def get_catalog(
+        refresh: bool = False, session: dict[str, Any] = Depends(current_session)
+    ) -> dict[str, Any]:
+        workspace_key = session["workspace_key"]
+        db.ensure_workspace(workspace_key)
+        cached = db.get_catalog(workspace_key)
+        cached_products = db.get_ship_products(workspace_key)
+        meta = db.workspace_meta(workspace_key)
+        fetched_at = meta.get("catalog_synced_at")
+        source = "cache"
+        if session.get("demo"):
+            source = "demo"
+        else:
+            cache_fresh = bool(
+                fetched_at
+                and time.time() - float(fetched_at) < settings.catalog_cache_seconds
+            )
+            if refresh or not cached or not cached_products or not cache_fresh:
+                cached, cached_products, fetched_at = await fetch_catalog(session)
+                source = "remote"
+        projects = [_project_public(project) for project in cached]
+        projects.sort(
+            key=lambda project: (
+                0 if project["template_type"] == "scrum" else 1,
+                project["name"],
+            )
+        )
+        saved_settings = db.get_settings(workspace_key)
+        if saved_settings is not None:
+            # Return newly added planning standards with their defaults even for
+            # workspaces saved before those fields existed.
+            try:
+                saved_settings = WorkspaceSettings.model_validate(saved_settings).model_dump()
+            except ValidationError:
+                pass
+        return {
+            "projects": projects,
+            "products": cached_products,
+            "settings": saved_settings,
+            "source": source,
+            "fetched_at": fetched_at,
+        }
+
+    # ------------------------------------------------------------------- settings
+    def validate_settings(
+        cfg: WorkspaceSettings,
+        catalog: list[dict[str, Any]],
+        ship_products: list[dict[str, Any]],
+    ) -> None:
+        projects = {project["id"]: project for project in catalog}
+        if cfg.product_id:
+            if cfg.product_id not in {product["id"] for product in ship_products}:
+                raise AppError(
+                    400,
+                    "INVALID_SETTINGS",
+                    "所选产品不在当前产品管理目录中，请刷新目录后重试。",
+                )
+        if cfg.parent_project_id not in projects:
+            raise AppError(400, "INVALID_SETTINGS", "所选父项目不在当前项目目录中，请刷新目录后重试。")
+        parent = projects[cfg.parent_project_id]
+        parent_types = {item["id"] for item in parent.get("types", [])}
+        missing_req = [] if cfg.product_id else [
+            item for item in cfg.requirement_type_ids if item not in parent_types
+        ]
+        missing_feat = [item for item in cfg.feature_type_ids if item not in parent_types]
+        if missing_req or missing_feat:
+            raise AppError(
+                400,
+                "INVALID_SETTINGS",
+                "研发项目的特性类型映射引用了不存在的类型，请重新选择特性类型。",
+            )
+        for child in cfg.child_projects:
+            if child.project_id not in projects:
+                raise AppError(
+                    400,
+                    "INVALID_SETTINGS",
+                    f"交付项目 {child.project_id} 不在当前项目目录中，请刷新目录后重试。",
+                )
+            types = {item["id"] for item in projects[child.project_id].get("types", [])}
+            if any(item not in types for item in child.story_type_ids) or any(
+                item not in types for item in child.task_type_ids
+            ):
+                raise AppError(
+                    400,
+                    "INVALID_SETTINGS",
+                    f"交付项目「{projects[child.project_id]['name']}」的角色映射引用了不存在的类型。",
+                )
+
+    @app.put("/api/settings")
+    def put_settings(
+        body: WorkspaceSettings,
+        session: dict[str, Any] = Depends(current_session),
+    ) -> dict[str, Any]:
+        workspace_key = session["workspace_key"]
+        catalog = db.get_catalog(workspace_key)
+        if not catalog:
+            raise AppError(409, "CATALOG_REQUIRED", "请先刷新 PingCode 项目与工作项类型目录。")
+        validate_settings(body, catalog, db.get_ship_products(workspace_key))
+        db.save_settings(workspace_key, body.model_dump())
+        return {
+            "settings": body.model_dump(),
+            "workspace": db.workspace_meta(workspace_key),
+        }
+
+    # ----------------------------------------------------------------------- sync
+    async def sync_workspace(session: dict[str, Any]) -> dict[str, Any]:
+        workspace_key = session["workspace_key"]
+        raw_settings = db.get_settings(workspace_key)
+        if not raw_settings:
+            raise AppError(409, "SETTINGS_REQUIRED", "请先完成工作区配置，再同步 PingCode 数据。")
+        try:
+            cfg = WorkspaceSettings.model_validate(raw_settings)
+        except ValidationError as exc:
+            raise AppError(409, "INVALID_SETTINGS", "工作区配置已失效，请前往数据源设置重新保存。") from exc
+        project_ids = [cfg.parent_project_id, *[child.project_id for child in cfg.child_projects]]
+        started = time.perf_counter()
+        if session.get("demo"):
+            cached = db.list_workitems(workspace_key, project_ids)
+            now = time.time()
+            db.replace_workitems(workspace_key, project_ids, cached, now)
+            ship_data = (
+                db.get_ship_data(workspace_key, cfg.product_id)
+                if cfg.product_id
+                else {"ideas": [], "tickets": []}
+            )
+            return {
+                "synced_at": now,
+                "projects": len(project_ids),
+                "items": len(cached),
+                "ideas": len(ship_data["ideas"]),
+                "tickets": len(ship_data["tickets"]),
+                "duration_ms": int((time.perf_counter() - started) * 1000),
+                "demo": True,
+            }
+
+        catalog_by_id = {project["id"]: project for project in db.get_catalog(workspace_key)}
+        client = new_client(session)
+        async with client:
+            semaphore = asyncio.Semaphore(3)
+
+            async def load_project(project_id: str) -> tuple[str, list[dict[str, Any]]]:
+                async with semaphore:
+                    return project_id, await client.list_workitems(project_id)
+
+            async def load_ship() -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+                assert cfg.product_id
+                tickets_result, ideas_result = await asyncio.gather(
+                    client.get_all("/v2/ship/tickets", {"product_id": cfg.product_id}),
+                    client.get_all("/v2/ship/ideas", {"product_id": cfg.product_id}),
+                    return_exceptions=True,
+                )
+                for result in (tickets_result, ideas_result):
+                    if isinstance(result, BaseException):
+                        if isinstance(result, (AppError, UpstreamError)):
+                            raise result
+                        raise UpstreamError(502, "PINGCODE_BAD_RESPONSE", "读取产品管理工单/需求失败。") from result
+                tickets = tickets_result if isinstance(tickets_result, list) else []
+                ideas = ideas_result if isinstance(ideas_result, list) else []
+                relation_semaphore = asyncio.Semaphore(5)
+
+                async def load_idea_relations(idea_id: str) -> list[Any]:
+                    async with relation_semaphore:
+                        return await asyncio.gather(
+                            client.get_all(
+                                "/v2/relations",
+                                {
+                                    "principal_type": "idea",
+                                    "principal_id": idea_id,
+                                    "target_type": "ticket",
+                                },
+                            ),
+                            client.get_all(
+                                "/v2/relations",
+                                {
+                                    "principal_type": "idea",
+                                    "principal_id": idea_id,
+                                    "target_type": "workitem",
+                                },
+                            ),
+                            return_exceptions=True,
+                        )
+
+                relation_results = await asyncio.gather(
+                    *(
+                        load_idea_relations(str(idea["id"]))
+                        for idea in ideas
+                        if isinstance(idea, dict) and idea.get("id")
+                    ),
+                    return_exceptions=True,
+                )
+                relations_by_id: dict[str, dict[str, Any]] = {}
+                for result in relation_results:
+                    if isinstance(result, BaseException):
+                        if isinstance(result, (AppError, UpstreamError)):
+                            raise result
+                        raise UpstreamError(502, "PINGCODE_BAD_RESPONSE", "读取产品需求关联失败。") from result
+                    for relation_result in result:
+                        if isinstance(relation_result, BaseException):
+                            if isinstance(relation_result, (AppError, UpstreamError)):
+                                raise relation_result
+                            raise UpstreamError(502, "PINGCODE_BAD_RESPONSE", "读取产品需求关联失败。") from relation_result
+                        for raw_relation in relation_result:
+                            if isinstance(raw_relation, dict):
+                                normalised = _normalise_relation(raw_relation)
+                                if normalised:
+                                    relations_by_id[normalised["relation_id"]] = normalised
+                return tickets, ideas, list(relations_by_id.values())
+
+            tasks: list[Any] = [load_project(project_id) for project_id in project_ids]
+            if cfg.product_id:
+                tasks.append(load_ship())
+            all_results = await asyncio.gather(
+                *tasks,
+                return_exceptions=True,
+            )
+            project_results = all_results[: len(project_ids)]
+            ship_result = all_results[-1] if cfg.product_id else None
+
+        if cfg.product_id and isinstance(ship_result, BaseException):
+            if isinstance(ship_result, (AppError, UpstreamError)):
+                raise ship_result
+            raise UpstreamError(502, "PINGCODE_BAD_RESPONSE", "同步产品管理数据失败。") from ship_result
+        ship_tickets: list[dict[str, Any]] = []
+        ship_ideas: list[dict[str, Any]] = []
+        ship_relations: list[dict[str, Any]] = []
+        if cfg.product_id and isinstance(ship_result, tuple):
+            ship_tickets, ship_ideas, ship_relations = ship_result
+
+        items_by_id: dict[str, dict[str, Any]] = {}
+        for project_id, result in zip(project_ids, project_results):
+            if isinstance(result, BaseException):
+                if isinstance(result, (AppError, UpstreamError)):
+                    raise result
+                raise UpstreamError(502, "PINGCODE_BAD_RESPONSE", "同步工作项失败。") from result
+            _, loaded = result
+            catalog_project = catalog_by_id.get(project_id, {})
+            for item in loaded:
+                if not isinstance(item, dict) or not item.get("id"):
+                    continue
+                project_value = item.get("project")
+                if not isinstance(project_value, dict) or not project_value.get("id"):
+                    item = {
+                        **item,
+                        "project": {
+                            "id": project_id,
+                            "name": catalog_project.get("name") or project_id,
+                            "identifier": catalog_project.get("identifier") or "",
+                        },
+                    }
+                else:
+                    # Guard against a misbehaving endpoint returning another project.
+                    item["project"] = {**project_value, "id": str(project_value["id"])}
+                items_by_id[str(item["id"])] = item
+        now = time.time()
+        db.replace_workitems(workspace_key, project_ids, list(items_by_id.values()), now)
+        if cfg.product_id:
+            db.replace_ship_data(
+                workspace_key,
+                cfg.product_id,
+                ship_tickets,
+                ship_ideas,
+                ship_relations,
+                now,
+            )
+        return {
+            "synced_at": now,
+            "projects": len(project_ids),
+            "items": len(items_by_id),
+            "ideas": len(ship_ideas),
+            "tickets": len(ship_tickets),
+            "duration_ms": int((time.perf_counter() - started) * 1000),
+            "demo": False,
+        }
+
+    @app.post("/api/sync")
+    async def sync(session: dict[str, Any] = Depends(current_session)) -> dict[str, Any]:
+        workspace_key = session["workspace_key"]
+        lock = app.state.sync_locks.setdefault(workspace_key, asyncio.Lock())
+        async with lock:
+            return await sync_workspace(session)
+
+    # ---------------------------------------------------------------------- board
+    def workspace_context(
+        session: dict[str, Any],
+    ) -> tuple[WorkspaceSettings, list[dict[str, Any]], dict[str, Any]]:
+        workspace_key = session["workspace_key"]
+        meta = db.workspace_meta(workspace_key)
+        raw_settings = db.get_settings(workspace_key)
+        if not raw_settings:
+            raise AppError(409, "SETTINGS_REQUIRED", "请先完成工作区配置。")
+        if not meta.get("synced_at"):
+            raise AppError(409, "SYNC_REQUIRED", "尚未同步 PingCode 数据，请先同步。")
+        try:
+            cfg = WorkspaceSettings.model_validate(raw_settings)
+        except ValidationError as exc:
+            raise AppError(409, "INVALID_SETTINGS", "工作区配置已失效，请重新保存。") from exc
+        project_ids = [cfg.parent_project_id, *[child.project_id for child in cfg.child_projects]]
+        items = db.list_workitems(workspace_key, project_ids)
+        return cfg, items, meta
+
+    def board_for_session(
+        session: dict[str, Any], view: str, period: str | None
+    ) -> dict[str, Any]:
+        cfg, items, meta = workspace_context(session)
+        links = db.list_links(session["workspace_key"])
+        ship_kwargs: dict[str, Any] = {}
+        if cfg.product_id:
+            ship_data = db.get_ship_data(session["workspace_key"], cfg.product_id)
+            ship_kwargs = {
+                "ship_ideas": ship_data["ideas"],
+                "ship_tickets": ship_data["tickets"],
+                "ship_relations": ship_data["relations"],
+            }
+        try:
+            return build_board(
+                items,
+                links,
+                cfg,
+                view,
+                period,
+                timezone_name=settings.plan_timezone,
+                today=getattr(app.state, "today_override", None),
+                synced_at=meta.get("synced_at"),
+                **ship_kwargs,
+            )
+        except ValidationError as exc:
+            raise AppError(409, "INVALID_SETTINGS", "工作区配置已失效，请重新保存。") from exc
+
+    @app.get("/api/board")
+    def get_board(
+        view: str = "quarter",
+        period: str | None = None,
+        session: dict[str, Any] = Depends(current_session),
+    ) -> dict[str, Any]:
+        return board_for_session(session, view, period)
+
+    # ----------------------------------------------------------------------- links
+    def link_rows(
+        session: dict[str, Any],
+        cfg: WorkspaceSettings,
+        by_id: dict[str, dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        tz = settings.plan_timezone
+
+        def summary(item: dict[str, Any] | None, role: str) -> dict[str, Any] | None:
+            if item is None:
+                return None
+            return summarize_item(item, role, tz)
+
+        rows: list[dict[str, Any]] = []
+        for link in db.list_links(session["workspace_key"]):
+            feature_id = str(link["feature_id"])
+            story_id = str(link["story_id"])
+            feature_item = by_id.get(feature_id)
+            story_item = by_id.get(story_id)
+            feature_role = resolve_role(cfg, feature_item) if feature_item else "other"
+            story_role = resolve_role(cfg, story_item) if story_item else "other"
+            valid = feature_role == "feature" and story_role == "story"
+            reason = None
+            if not valid:
+                if feature_item is None:
+                    reason = "特性已不在当前缓存或已失去访问权限"
+                elif story_item is None:
+                    reason = "用户故事已不在当前缓存或已失去访问权限"
+                elif feature_role != "feature":
+                    reason = "源工作项不是已配置的特性类型"
+                else:
+                    reason = "目标工作项不是已配置的用户故事类型"
+            rows.append(
+                {
+                    "feature_id": feature_id,
+                    "story_id": story_id,
+                    "feature": summary(feature_item, feature_role),
+                    "story": summary(story_item, story_role),
+                    "valid": valid,
+                    "reason": reason,
+                    "created_at": link.get("created_at"),
+                    "created_by_name": link.get("created_by_name") or "",
+                }
+            )
+        rows.sort(
+            key=lambda row: (
+                (row["feature"] or {}).get("key") or row["feature_id"],
+                (row["story"] or {}).get("key") or row["story_id"],
+            )
+        )
+        return rows
+
+    @app.get("/api/links")
+    def list_links(session: dict[str, Any] = Depends(current_session)) -> dict[str, Any]:
+        cfg, items, _ = workspace_context(session)
+        by_id = {str(item["id"]): item for item in items}
+        rows = link_rows(session, cfg, by_id)
+        return {
+            "links": rows,
+            "count": len(rows),
+            "valid_count": sum(1 for row in rows if row["valid"]),
+            "invalid_count": sum(1 for row in rows if not row["valid"]),
+        }
+
+    @app.post("/api/links")
+    def add_link(
+        body: LinkCreate, session: dict[str, Any] = Depends(current_session)
+    ) -> dict[str, Any]:
+        cfg, items, _ = workspace_context(session)
+        by_id = {str(item["id"]): item for item in items}
+        feature = by_id.get(body.feature_id)
+        story = by_id.get(body.story_id)
+        if feature is None or story is None:
+            raise AppError(404, "WORKITEM_NOT_FOUND", "所选工作项不在当前缓存中，请先同步数据后重试。")
+        if resolve_role(cfg, feature) != "feature":
+            raise AppError(422, "INVALID_LINK", "关联源必须是父项目中已配置为「特性」的工作项。")
+        if resolve_role(cfg, story) != "story":
+            raise AppError(422, "INVALID_LINK", "关联目标必须是交付项目中已配置为「用户故事」的工作项。")
+        now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        inserted = db.add_link(
+            session["workspace_key"],
+            body.feature_id,
+            body.story_id,
+            str(session.get("user", {}).get("id") or ""),
+            str(session.get("user", {}).get("name") or ""),
+            now_iso,
+        )
+        if not inserted:
+            raise AppError(409, "LINK_EXISTS", "这两个工作项之间已经存在关联。")
+        row = next(
+            (
+                item
+                for item in link_rows(session, cfg, by_id)
+                if item["feature_id"] == body.feature_id and item["story_id"] == body.story_id
+            ),
+            None,
+        )
+        return {"ok": True, "link": row}
+
+    @app.delete("/api/links/{feature_id}/{story_id}")
+    def delete_link(
+        feature_id: str,
+        story_id: str,
+        session: dict[str, Any] = Depends(current_session),
+    ) -> dict[str, Any]:
+        removed = db.remove_link(session["workspace_key"], feature_id, story_id)
+        if not removed:
+            raise AppError(404, "LINK_NOT_FOUND", "关联不存在或已被移除。")
+        return {"ok": True}
+
+    @app.get("/api/link-suggestions")
+    def link_suggestions(session: dict[str, Any] = Depends(current_session)) -> dict[str, Any]:
+        cfg, items, _ = workspace_context(session)
+        by_id = {str(item["id"]): item for item in items}
+        roles = {item_id: resolve_role(cfg, item) for item_id, item in by_id.items()}
+        features = sorted(
+            [item for item in items if roles.get(str(item["id"])) == "feature"],
+            key=lambda item: str(item.get("whole_identifier") or item.get("id")),
+        )
+        stories = sorted(
+            [item for item in items if roles.get(str(item["id"])) == "story"],
+            key=lambda item: str(item.get("whole_identifier") or item.get("id")),
+        )
+        token_to_features: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for feature in features:
+            key = str(feature.get("whole_identifier") or "").strip()
+            if key:
+                token_to_features[key.casefold()].append(feature)
+        linked_pairs = {
+            (str(link["feature_id"]), str(link["story_id"]))
+            for link in db.list_links(session["workspace_key"])
+            if link.get("feature_id") in by_id
+            and link.get("story_id") in by_id
+            and roles.get(str(link["feature_id"])) == "feature"
+            and roles.get(str(link["story_id"])) == "story"
+        }
+        suggestions: list[dict[str, Any]] = []
+        seen: set[tuple[str, str]] = set()
+        if token_to_features and stories:
+            keys = sorted(token_to_features, key=len, reverse=True)
+            pattern = re.compile(
+                r"(?<![A-Za-z0-9_])(?:" + "|".join(re.escape(key) for key in keys) + r")(?![A-Za-z0-9_])",
+                re.IGNORECASE,
+            )
+            for story in stories:
+                story_id = str(story["id"])
+                field_texts = [
+                    ("title", str(story.get("title") or "")),
+                    ("description", _strip_html(story.get("description"))),
+                ]
+                for field, text in field_texts:
+                    for match in pattern.finditer(text):
+                        token = match.group(0).casefold()
+                        for feature in token_to_features.get(token, []):
+                            feature_id = str(feature["id"])
+                            pair = (feature_id, story_id)
+                            if pair in linked_pairs or pair in seen:
+                                continue
+                            seen.add(pair)
+                            left = max(0, match.start() - 34)
+                            right = min(len(text), match.end() + 52)
+                            evidence = text[left:right].strip()
+                            if left > 0:
+                                evidence = "…" + evidence
+                            if right < len(text):
+                                evidence = evidence + "…"
+                            suggestions.append(
+                                {
+                                    "feature": summarize_item(feature, "feature", settings.plan_timezone),
+                                    "story": summarize_item(story, "story", settings.plan_timezone),
+                                    "evidence": evidence,
+                                    "matched_key": token_to_features[token][0].get("whole_identifier") if token in token_to_features else match.group(0),
+                                    "field": field,
+                                }
+                            )
+        suggestions.sort(
+            key=lambda item: (item["feature"]["key"], item["story"]["key"])
+        )
+        return {"suggestions": suggestions[:100], "count": len(suggestions)}
+
+    # -------------------------------------------------------------------- search
+    @app.get("/api/workitems/search")
+    def search_workitems(
+        role: str = "feature",
+        q: str = "",
+        limit: int = Query(default=30, ge=1, le=200),
+        session: dict[str, Any] = Depends(current_session),
+    ) -> dict[str, Any]:
+        allowed_roles = {"feature", "story", "requirement", "task", "any"}
+        if role not in allowed_roles:
+            raise AppError(400, "INVALID_ROLE", "role 参数必须是 feature、story、requirement、task 或 any。")
+        cfg, items, _ = workspace_context(session)
+        needle = q.strip().casefold()
+        found: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+        for item in items:
+            item_role = resolve_role(cfg, item)
+            if item_role == "other" or (role != "any" and item_role != role):
+                continue
+            key = str(item.get("whole_identifier") or item.get("short_id") or item.get("id") or "")
+            title = str(item.get("title") or "")
+            project = item.get("project") if isinstance(item.get("project"), dict) else {}
+            assignee = item.get("assignee") if isinstance(item.get("assignee"), dict) else {}
+            assignee_name = str(assignee.get("display_name") or assignee.get("name") or "")
+            haystack = " ".join(
+                [key, title, str(project.get("name") or ""), str(project.get("identifier") or ""), assignee_name, str(item.get("id") or ""), str((item.get("type") or {}).get("name") or "")]
+            ).casefold()
+            if needle and needle not in haystack:
+                continue
+            if not needle:
+                score = 3
+            elif needle in {key.casefold(), str(item.get("id") or "").casefold(), str(item.get("short_id") or "").casefold()}:
+                score = 0
+            elif key.casefold().startswith(needle):
+                score = 1
+            else:
+                score = 2
+            summary = summarize_item(item, item_role, settings.plan_timezone)
+            found.append(((score, summary["key"]), summary))
+        found.sort(key=lambda entry: entry[0])
+        return {"items": [summary for _, summary in found[:limit]], "total": len(found)}
+
+    # ---------------------------------------------------------------------- export
+    @app.get("/api/board/export.csv")
+    def export_board_csv(
+        view: str = "quarter",
+        period: str | None = None,
+        session: dict[str, Any] = Depends(current_session),
+    ) -> Response:
+        board = board_for_session(session, view, period)
+        role_names = {
+            "requirement": "产品需求",
+            "feature": "特性",
+            "story": "用户故事",
+            "task": "任务",
+            "other": "其他",
+        }
+        severity_names = {"error": "错误", "warning": "提醒", "info": "提示"}
+        buffer = io.StringIO(newline="")
+        writer = csv.writer(buffer)
+        writer.writerow(
+            [
+                "计划周期",
+                "层级路径",
+                "层级深度",
+                "工作项编号",
+                "标题",
+                "层级角色",
+                "PingCode类型",
+                "所属项目",
+                "负责人",
+                "开始日期",
+                "完成日期",
+                "预估工时(h)",
+                "预估已登记",
+                "工作项状态",
+                "迭代",
+                "关联方式",
+                "错误数",
+                "提醒数",
+                "问题明细",
+                "来源工单",
+            ]
+        )
+
+        def visit(node: dict[str, Any], path: list[str], depth: int) -> None:
+            current_path = [*path, str(node["key"])]
+            issues = node.get("issues", [])
+            error_count = sum(1 for issue in issues if issue["severity"] == "error")
+            warning_count = sum(1 for issue in issues if issue["severity"] == "warning")
+            detail = "；".join(
+                f"[{severity_names.get(issue['severity'], issue['severity'])}] {issue['title']}：{issue['message']}"
+                for issue in issues
+            )
+            if depth == 0:
+                relation = "根节点"
+            elif node.get("link_kind") == "portfolio":
+                relation = "本地跨项目关联"
+            elif node.get("link_kind") == "idea":
+                relation = "产品需求关联"
+            else:
+                relation = "PingCode 父子关系"
+            sprint = (node.get("sprint") or {}).get("name") or ""
+            state = (node.get("state") or {}).get("name") or ""
+            estimate_applicable = bool(node.get("estimate_applicable", True))
+            if not estimate_applicable:
+                estimate_cell = "不适用"
+                estimate_registered_cell = "不适用"
+            else:
+                estimate_cell = (
+                    node.get("estimate_hours")
+                    if node.get("estimate_hours") is not None
+                    else "未登记"
+                )
+                estimate_registered_cell = "是" if node.get("estimate_registered") else "否"
+            source_tickets = "；".join(
+                f"{ticket.get('key')} {ticket.get('title')}"
+                for ticket in node.get("tickets", [])
+            )
+            writer.writerow(
+                [
+                    board["scope"]["label"],
+                    " > ".join(current_path),
+                    depth + 1,
+                    node["key"],
+                    node["title"],
+                    role_names.get(node["role"], node["role"]),
+                    node["type_name"],
+                    node["project"]["name"],
+                    (node.get("assignee") or {}).get("name") or "未填写",
+                    node.get("start") or "未填写",
+                    node.get("due") or "未填写",
+                    estimate_cell,
+                    estimate_registered_cell,
+                    state,
+                    sprint,
+                    relation,
+                    error_count,
+                    warning_count,
+                    detail,
+                    source_tickets,
+                ]
+            )
+            for child in node.get("children", []):
+                visit(child, current_path, depth + 1)
+
+        for collection in ("requirements", "orphan_features", "unlinked_stories"):
+            for root_node in board.get(collection, []):
+                visit(root_node, [], 0)
+        raw_name = f"traceboard-{board['scope'].get('period_id') or 'plan'}.csv"
+        safe_name = re.sub(r"[^A-Za-z0-9._-]+", "-", raw_name).strip("-") or "traceboard.csv"
+        if not safe_name.endswith(".csv"):
+            safe_name += ".csv"
+        content = ("\ufeff" + buffer.getvalue()).encode("utf-8")
+        return Response(
+            content=content,
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="{safe_name}"'},
+        )
+
+    # ---------------------------------------------------------------- static SPA
+    dist = settings.frontend_dist
+    assets_dir = dist / "assets"
+    if assets_dir.is_dir():
+        app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
+
+    @app.get("/{full_path:path}", include_in_schema=False)
+    def serve_spa(full_path: str) -> Response:
+        if full_path.startswith("api/") or full_path == "api":
+            return JSONResponse(status_code=404, content=_error_body("NOT_FOUND", "API 路径不存在。"))
+        index = dist / "index.html"
+        if not index.is_file():
+            return JSONResponse(
+                status_code=503,
+                content=_error_body(
+                    "FRONTEND_NOT_BUILT",
+                    "前端产物尚未构建。开发时请访问 Vite 开发服务器，部署前请运行 npm run build。",
+                ),
+            )
+        if full_path:
+            candidate = (dist / full_path).resolve()
+            try:
+                candidate.relative_to(dist.resolve())
+            except ValueError:
+                candidate = index
+            if candidate.is_file():
+                return FileResponse(candidate)
+        return FileResponse(index)
+
+    return app
+
+
+app = create_app()

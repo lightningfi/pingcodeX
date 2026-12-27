@@ -1,0 +1,29 @@
+# local runtime
+backend/.venv/
+backend/.venv-*/
+backend/__pycache__/
+backend/app/__pycache__/
+backend/tests/__pycache__/
+backend/.pytest_cache/
+frontend/node_modules/
+data/
+qa/.e2e-*/
+qa/.offline-venv/
+qa/.pw-tmp/
+qa/.release-check/
+qa/.real-cache-check/
+qa/data/
+qa/e2e-failure.png
+.env
+*.log
+
+# local test / temp artifacts
+pytest-of-*/
+backend/tmp*/
+*.sqlite3
+
+# Python / OS noise
+__pycache__/
+*.py[cod]
+.DS_Store
+Thumbs.db

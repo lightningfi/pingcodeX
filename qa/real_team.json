@@ -1,0 +1,44 @@
+{
+  "linzhixia": {
+    "id": "1cbcd160ce2eca67a145e7acd415d1c2",
+    "name": "linzhixia",
+    "display_name": "林知夏",
+    "email": "linzhixia@traceboard.example",
+    "role": "产品负责人"
+  },
+  "zhouyuan": {
+    "id": "f1e8b8d8250575457b57325ce59f7016",
+    "name": "zhouyuan",
+    "display_name": "周予安",
+    "email": "zhouyuan@traceboard.example",
+    "role": "研发负责人"
+  },
+  "chenmo": {
+    "id": "929102f32202764d4b21ed5782a087da",
+    "name": "chenmo",
+    "display_name": "陈墨",
+    "email": "chenmo@traceboard.example",
+    "role": "前端工程师"
+  },
+  "suqing": {
+    "id": "e5bcb8ea2e0d0c2b354eb9f01598851f",
+    "name": "suqing",
+    "display_name": "苏晴",
+    "email": "suqing@traceboard.example",
+    "role": "后端工程师"
+  },
+  "hechuan": {
+    "id": "471ccaaf608f87ee7d2d2131b9e76892",
+    "name": "hechuan",
+    "display_name": "何川",
+    "email": "hechuan@traceboard.example",
+    "role": "测试工程师"
+  },
+  "tangke": {
+    "id": "53a1beefa124a067331f09d09782b07b",
+    "name": "tangke",
+    "display_name": "唐可",
+    "email": "tangke@traceboard.example",
+    "role": "产品设计师"
+  }
+}

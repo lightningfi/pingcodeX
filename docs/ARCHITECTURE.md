@@ -1,0 +1,249 @@
+# 架构与实现说明
+
+## 1. 总览
+
+Traceboard 是一个单进程 FastAPI 应用，生产环境同时提供：
+
+1. `/api/*`：JSON API（会话、目录、配置、同步、看板、关联、搜索、CSV 导出）；
+2. `/api/openapi.json`：OpenAPI 模式（FastAPI 自带的 Swagger/Redoc 页面已关闭，避免引用外部 CDN）；
+3. 其余路径：已构建的 React 单页应用（`frontend/dist`）。
+
+```text
+ ┌────────────────────────── 浏览器（内网） ──────────────────────────┐
+ │  React 18 + React Router + Vite 构建产物                            │
+ │  · 登录页（PAT / 演示）                                            │
+  │  · 计划检查（季度 / Sprint、检查筛选、追溯表、详情抽屉、CSV）       │
+  │  · 交付关联（特性→故事已建立 / 智能候选 / 选择器）                  │
+  │  · 数据源与设置（产品、研发项目与交付项目映射）                    │
+ └───────────────────────────┬────────────────────────────────────────┘
+                             │ 同源 /api，HttpOnly Cookie + X-CSRF-Token
+ ┌───────────────────────────▼────────────────────────────────────────┐
+ │ FastAPI (uvicorn, 单 worker)                                        │
+ │  ├─ 会话与 CSRF 校验；安全响应头 / CSP                             │
+  │  ├─ PingCodeClient (httpx.AsyncClient)                             │
+  │  │    · 运行时 GET only · 分页 page_size=100 · 429/5xx 重试          │
+ │  ├─ planning.build_board（纯函数，无 I/O，可单测）                 │
+ │  └─ SQLite (WAL, 同步短事务)                                        │
+ └───────────────┬─────────────────────────────┬──────────────────────┘
+                 │ HTTPS (Bearer PAT)          │ 本地文件
+        ┌────────▼────────┐          ┌─────────▼──────────┐
+        │ PingCode Open   │          │ data/traceboard    │
+        │ API v2          │          │ .sqlite3 + secret  │
+        └─────────────────┘          └────────────────────┘
+```
+
+## 2. 为什么选择本地缓存 + 手动同步
+
+- 产品管理接口以 `product_id` 过滤，工作项列表接口以 `project_id` 过滤；跨模块追溯需要拉取产品需求/工单、研发项目与全部交付项目并自行建立索引。
+- 计划会现场反复筛选/切换视图需要毫秒级响应；每次重新拉取数百条工作项既慢又消耗限流配额。
+- PingCode 对公有云有企业 RPM 和按路由 RPS 限流，私有部署默认也有每人每分钟上限。因此 Traceboard 采用：
+  - `/api/catalog`：读取项目、各项目可用工作项类型与产品管理中的产品列表，存入 SQLite 目录缓存（默认 5 分钟；`refresh=true` 强制刷新）。
+  - `/api/sync`：读取已配置产品下的工单与产品需求、每条需求的工单/工作项原生关联，以及研发项目与交付项目的全部工作项；同一时间同一工作区只允许一个同步任务（`asyncio.Lock`）。
+  - 所有远程读取都成功后才开始写入缓存；项目工作项与产品管理数据分别用短事务替换，任一步失败不会先清空工作项。若任一远程请求失败（网络、401、403、429 重试耗尽等），旧缓存与旧同步标记保持不变。
+  - 看板只读缓存，不直连 PingCode。项目列表、角色映射或工作项在同步后变化时点击“刷新数据”。
+  - 页面明确显示上次同步时间；不会伪装成实时数据。
+
+## 3. 后端模块
+
+| 模块 | 职责 |
+| --- | --- |
+| `app/config.py` | 从环境变量读取运行配置；所有开发默认值安全地指向本地目录 |
+| `app/errors.py` | `AppError` / `UpstreamError`，统一可安全外传的错误结构 |
+| `app/security.py` | 令牌加密（Fernet）、SHA-256 会话摘要、随机密钥、URL 规范化、工作区键 |
+| `app/models.py` | Pydantic 请求/配置模型及交叉校验（角色不重叠、父项目不可同时为交付项目等） |
+| `app/db.py` | SQLite 表结构、会话、工作区、目录、产品/工单/需求/原生关系缓存、工作项缓存、本地关联 CRUD |
+| `app/pingcode.py` | `PingCodeClient`：Bearer PAT、分页、限流/瞬时错误重试、上游错误映射 |
+| `app/planning.py` | 周期构造、Ship 产品需求根、追溯树展开、范围纳入、全部检查、去重汇总/CSV 展平辅助 |
+| `app/demo_data.py` | 围绕当前季度确定性生成的样例数据（产品+工单+需求、3 项目、50 计划节点、12 关联）与可复现异常 |
+| `app/main.py` | FastAPI 应用工厂、全部路由、Cookie/CSRF、依赖、静态 SPA 回退 |
+
+`create_app(settings)` 是可注入的工厂；测试使用临时数据目录、固定 `today_override`，不会触碰生产数据库。模块级 `app = create_app()` 供 `uvicorn app.main:app` 使用。
+
+## 4. SQLite 数据模型
+
+数据库默认在 `SCRUM_VIEW_DATA_DIR/traceboard.sqlite3`。
+
+```sql
+sessions(
+  token_hash TEXT PRIMARY KEY,      -- SHA-256(raw cookie value)，不存 cookie 明文
+  sealed TEXT NOT NULL,             -- Fernet(JSON{session payload})，内含 PAT
+  expires_at REAL NOT NULL,
+  created_at REAL NOT NULL
+)
+
+workspaces(
+  workspace_key TEXT PRIMARY KEY,   -- 真实工作区: "pc:" + 规范化 API 根地址；演示: "demo"
+  settings_json TEXT,               -- 产品、研发项目与类型映射、交付项目（旧模式可含 requirement_type_ids）
+  synced_at REAL,                   -- 最近成功同步时间
+  synced_projects INTEGER,
+  synced_items INTEGER,
+  catalog_synced_at REAL,
+  updated_at REAL
+)
+
+projects(
+  workspace_key TEXT, project_id TEXT,
+  payload TEXT,                     -- 项目元数据 JSON
+  types_json TEXT,                  -- 工作项类型列表 JSON
+  fetched_at REAL,
+  PRIMARY KEY(workspace_key, project_id)
+)
+
+workitems(
+  workspace_key TEXT, project_id TEXT, workitem_id TEXT,
+  payload TEXT,                     -- PingCode 工作项全量对象 JSON
+  updated_at REAL,
+  PRIMARY KEY(workspace_key, workitem_id)
+)
+
+ship_products(
+  workspace_key TEXT, product_id TEXT,
+  payload TEXT, fetched_at REAL,
+  PRIMARY KEY(workspace_key, product_id)
+)
+
+ship_tickets(
+  workspace_key TEXT, product_id TEXT, ticket_id TEXT,
+  payload TEXT, fetched_at REAL,
+  PRIMARY KEY(workspace_key, ticket_id)
+)
+
+ship_ideas(
+  workspace_key TEXT, product_id TEXT, idea_id TEXT,
+  payload TEXT, fetched_at REAL,
+  PRIMARY KEY(workspace_key, idea_id)
+)
+
+ship_relations(
+  workspace_key TEXT, product_id TEXT, relation_id TEXT,
+  principal_type TEXT, principal_id TEXT,
+  target_type TEXT, target_id TEXT,
+  payload TEXT, fetched_at REAL,
+  PRIMARY KEY(workspace_key, relation_id)
+)
+
+links(
+  workspace_key TEXT, feature_id TEXT, story_id TEXT,
+  created_at TEXT, created_by_id TEXT, created_by_name TEXT,
+  PRIMARY KEY(workspace_key, feature_id, story_id)
+)
+```
+
+- SQLite 使用 WAL 与 `busy_timeout=30000`；每个操作打开短连接，进程内用 `RLock` 串行化写入。生产按单 worker 运行，避免多进程写竞争和内存限流锁失效。
+- 保存工作区配置（`PUT /api/settings`）会把 `synced_at` 置空，强制在进入看板前执行一次同步，避免新旧配置与旧缓存混用。
+- 产品目录（`ship_products`）随 `/api/catalog` 缓存；工单、产品需求与归一化后的原生关联（`ship_tickets` / `ship_ideas` / `ship_relations`）随 `/api/sync` 替换，只有当前所选产品的数据会缓存。
+- 同步失败不会覆盖上一次成功缓存。
+- 关联记录保留 `created_by_name` 用于展示；`created_by_id` 当前仅存储不展示。
+- 删除工作项缓存不会级联删除关联；关联端点会标注失效，用户可手动清理。这样可避免一次暂时性的权限/分页问题导致人工维护的映射丢失。
+
+## 5. 会话与请求安全
+
+### 登录
+
+1. `POST /api/session` 接收 PAT 与可选 API 根地址（JSON body）。
+2. 后端用该地址和令牌调用 `GET /v2/myself` 验证；不把令牌写入 URL 或日志。
+3. 成功后生成随机 cookie 值（`traceboard_session`），数据库只存其 SHA-256。payload（PAT、根地址、工作区键、用户、CSRF token）整体用 Fernet 加密后存 `sessions.sealed`。
+4. Cookie 设置：`HttpOnly`、`SameSite=Lax`、`Path=/`、`Max-Age=SESSION_TTL_HOURS`；`COOKIE_SECURE=true` 时加 `Secure`。
+5. 浏览器只接收 CSRF token、用户显示信息和工作区元数据；**从不接收 PAT**。
+
+### 每次请求
+
+- `current_session` 依赖解析 cookie → 哈希查库 → 检查过期 → 解密 payload。
+- 所有非 `GET/HEAD/OPTIONS` 的需鉴权请求必须带 `X-CSRF-Token`，与 payload 中 CSRF token 使用常量时间比较。
+- 会话失效返回统一 `401`（`SESSION_REQUIRED` / `SESSION_INVALID`）；前端回到登录页并保留提示。
+- 上游令牌失效映射为 `401 PINGCODE_UNAUTHORIZED`；由于会话中的 PAT 已不可用，前端同样要求重新登录。
+- `APP_SECRET_KEY` 未设置时，在数据目录生成 `.session_secret`（尽力设置 0600）并持久化；生产应显式设置环境变量并保护数据目录。
+- 会话密钥轮换/重置后，旧会话自动失效，需要重新输入 PAT。
+
+### 响应头
+
+所有响应统一附加：
+
+- `Content-Security-Policy`: `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'`
+- `X-Content-Type-Options: nosniff`
+- `X-Frame-Options: DENY`
+- `Referrer-Policy: no-referrer`
+- `Permissions-Policy: camera=(), microphone=(), geolocation=()`
+- `/api/*` 响应另外加 `Cache-Control: no-store`
+
+前端所有图标来自打包进 JS 的 `lucide-react`；字体用系统字体栈；无外部图片/字体/脚本。SVG 标志与登录页示意图为内联。
+
+## 6. PingCode 客户端
+
+- 请求库：`httpx.AsyncClient`，每次登录 / 目录 / 同步创建并在结束后关闭。
+- 基地址规范化：去尾部斜杠；若以 `/v2` 结尾则去掉，客户端自己追加 `/v2/...`；保留私有部署可能存在的路径前缀。
+- 仅发送 `Authorization: Bearer <PAT>`、`Accept: application/json` 与普通 User-Agent。
+- `get_all(path, params)` 使用 `page_size=100`、`page_index=0,1,...`，读到 `total` 或空页为止；分页最大 1000 页保护，异常结构返回 `PINGCODE_BAD_RESPONSE`。
+- 重试：
+  - HTTP 429：优先读 `X-RateLimit-Retry-After`（公有云）、`X-PC-Retry-After`（私有部署）、`Retry-After`，等待后重试，最长 60 秒/次，次数由 `PINGCODE_MAX_RETRIES` 控制。
+  - 502/503/504 与网络超时：指数退避重试。
+  - 401/403：不重试，映射为明确错误码。
+- 错误信息不回显 Authorization header 或 PAT；上游业务错误消息截断至 300 字符并附状态码。
+- 本版本读取的端点：`/v2/myself`、`/v2/pjm/projects`、`/v2/pjm/workitem/workitem_types`、`/v2/pjm/workitems`、`/v2/ship/products`、`/v2/ship/tickets`、`/v2/ship/ideas`、`/v2/relations`（按产品需求 ID 查询 `ticket` 与 `workitem` 两类目标，共 2 次/需求；PingCode 会双向返回同一关联）。工单 ↔ 产品需求、产品需求 ↔ 特性都从这些原生关联中归一化为 `principal/target` 记录。
+
+## 7. 规划引擎（`build_board`）
+
+输入：缓存工作项列表、本地交付关联列表、缓存的产品需求/工单/原生关系（所选产品）、`WorkspaceSettings`、`view`、`period`、时区、当天日期。为兼容旧测试，后端仍接受 `product_id=null` 且父项目工作项充当需求根的模式；界面和演示数据只走 Ship 产品需求模式。
+
+步骤：
+
+1. **构建周期目录**：从全部工作项日期与产品需求 `plan_at` 构造可选季度；从工作项内的迭代引用按起止日聚合 Sprint 窗口并判断 active/upcoming/closed。
+2. **解析范围**：季度默认当前季度；Sprint 默认 active → 最近 upcoming → 最近 closed。非法周期/找不到周期分别报 `400 INVALID_PERIOD` / `PERIOD_NOT_FOUND`。
+3. **合成产品需求根**：每条 Ship 产品需求转换为与工作项同形的节点（`source_kind:"ship_idea"`，`type_name:"产品需求"`，日期取 `plan_at`）；挂上关联工单的摘要信息 `tickets`。
+4. **索引工作项**：按 ID 去重；建立原生子项列表、日期缓存、祖先链缓存、原生后代集合。
+5. **角色与原生关联**：使用配置中的研发项目特性类型、交付项目故事/任务类型标记角色；将原生 `idea → workitem` 关系解析为产品需求→特性边（`link_kind:"idea"`）。本地特性→故事边（`link_kind:"portfolio"`）仅保留两端存在且角色正确的记录。
+6. **构建完整树**：以产品需求为根，追加其原生关联特性；特性追加本地关联故事及其原生子树（同一故事可在多个特性下重复）；再沿原生 `parent_id` 展开任务。递归带路径集合防环。
+7. **周期纳入**：对每个根树计算所有出现节点 ID，若任一节点 `own_in_cycle` 为真则保留整棵树。`own_in_cycle` 取决于日期区间相交或 Sprint 归属。未关联产品需求的特性、待关联故事按同样规则保留。
+8. **收集唯一节点/边**：从已保留树中去重得到 `included_ids`、`edge_pairs`、`portfolio_edges`、`idea_feature_edges`。
+9. **注册问题**：工作项级问题 + 边级问题 + 追溯缺口提醒；问题带唯一 ID，同一问题只进入扁平列表一次。
+10. **渲染树**：把节点全局问题 + 该出现位置的边级问题合并到每个 `node.issues`；共享故事在不同特性下携带不同的边级问题。
+11. **汇总与分面**：角色计数、接口汇总、人员计数、项目计数、周期选项；`project` 分面不把产品管理产品当作项目。
+
+输出是完整 JSON（`GET /api/board`），结构见 `docs/API.md`。
+
+### 性能与限制
+
+- 同步阶段全量拉取已配置项目工作项；单个项目数千级工作项通常可接受，但前端树一次性渲染所有行，未做虚拟滚动；万级以上建议后续按周期在服务端细分或增加虚拟列表。
+- 关联候选扫描为确定性正则，复杂度与故事文本量线性相关，结果上限 100 条。
+- 规划函数是纯 CPU 计算，在同步端点的线程池中执行（普通 `def` 路由），不阻塞异步事件循环。
+
+## 8. 前端结构
+
+| 文件/目录 | 说明 |
+| --- | --- |
+| `src/App.tsx` | 初始会话恢复、登录/退出状态、受保护路由（未配置时强制进入设置页）、错误边界 |
+| `src/api.ts` | 同源 fetch 封装、错误标准化、CSRF Header、Blob 导出 |
+| `src/types.ts` | 与后端 JSON 对齐的 TypeScript 类型 |
+| `src/pages/LoginPage.tsx` | 品牌 Hero、内联追溯示意图、PAT 表单、API 根地址、演示入口 |
+| `src/pages/BoardPage.tsx` | 追溯检查页：季度/Sprint、检查筛选、问题负责人快筛与“只看问题项”、搜索/负责人/项目筛选、树裁剪、周期 URL 同步、CSV、刷新、状态；**无 KPI 卡片** |
+| `src/pages/TeamPlanPage.tsx` | **任务1预览**：`/team` 的 Jira Timeline 风格团队计划——成员泳道、Plan 周时间轴、Sprint 日时间轴、成员聚焦 URL、搜索、只看问题项、问题整行/整条着色、详情抽屉；当前只读，默认落地页与认证未改 |
+| `src/pages/LinksPage.tsx` | 交付关联：已建立关联、智能候选、采用/移除、选择器入口 |
+| `src/pages/SettingsPage.tsx` | 首次配置/修改：选择产品 → 研发项目（特性）→ 交付项目（故事/任务）；自动建议、保存并同步 |
+| `src/components/AppShell.tsx` | 顶部导航（团队计划（预览）/ 追溯检查 / 交付关联 / 数据源）、用户与工作区信息、校验口径面板、移动端换行导航 |
+| `src/components/BranchCard.tsx` | 产品需求（含来源工单）/孤儿特性/待关联故事组卡 + 树形表格行；问题行整行红色/暖红着色、行内负责人一键问题筛选 |
+| `src/components/NodeInspector.tsx` | 右侧详情：产品需求来源工单、字段、问题解释与追溯关系 |
+| `src/components/LinkPicker.tsx` | 双列搜索选择特性与故事 |
+| `src/components/SidePanel.tsx` | 无障碍模态侧栏（Esc 关闭、焦点归还、背景滚动锁） |
+| `src/styles.css` | 全部设计令牌、响应式断点、组件样式；无外部资源 |
+
+设计选择：
+
+- **筛选在客户端完成**：周期数据已完整加载；筛选只裁剪已返回的树，不重复请求后端，交互即时。
+- **检查筛选替代 KPI**：工具栏中的四类检查筛选（时间/负责人/预估/追溯）只用于定位问题；界面不复述 PingCode 已有统计。
+- **问题行整行着色 + 问题负责人快筛**：`PlanNode.issues` 中有 error 的行用强红底、仅 warning 的行用暖红底；有问题的根分组标题同样着色。`BoardPage` 从当前检查类别的受影响节点集合按负责人去重计数，生成“问题负责人”条；点击负责人条或问题行内的负责人按钮会设置负责人筛选并打开“只看问题项”，`predicate` 同时要求节点有 issue；`issues-only-toggle` 可单独关闭问题项限制。
+- **团队计划（任务1预览）**：`TeamPlanPage` 复用 `/api/board` 缓存响应，在客户端把工作项展平并按负责人分组。Plan 视图：季度按周分列，显示日期与季度相交的工作项（开始/截止日绘制条带）；默认在“当前季度 / 下一季度”中选择排期条更多的一个（真实 RND 为 2027 Q1，demo 为 2026 Q4）。Sprint 视图：只取 `sprint.id` 属于该窗口的工作项，按天分列；承诺但日期在窗口外的条目显式显示“日期不在窗口内”。成员聚焦、搜索、“只看问题项”和列出泳道状态为客户端状态，`?view=&period=&person=` 写入地址栏便于分享；不触发新的后端写操作。
+- **折叠状态独立于筛选**：筛选时自动展开匹配路径，清除筛选后恢复用户原来的展开/折叠状态（“展开全部/收起全部”会更新状态）。
+- **URL 可分享**：`?view=quarter&period=2026-Q4` 或 `?view=sprint&period=sprint:...`；首次默认周期在响应后通过 `history.replaceState` 写回。
+- **无状态管理库**：页面级 `useState/useEffect` + `api` 封装足够，减少离线依赖。
+
+## 9. 测试策略
+
+- **纯函数测试**（`tests/test_planning.py`）：角色、包含关系、共享故事去重、周期纳入闭包、全部追溯缺口、Sprint 分组、演示快照。使用手工最小数据，避免依赖演示样例掩盖逻辑错误。
+- **客户端测试**（`tests/test_pingcode_client.py`）：使用 `httpx.MockTransport` 验证 Bearer、路径前缀、分页、429、401/403、错误结构和网络异常，不需要真实令牌。
+- **API 测试**（`tests/test_api.py`）：会话、Cookie、CSRF、目录、设置校验、同步状态机、关联 CRUD、智能候选、搜索、CSV、退出；并用进程内 `FakePingCodeClient` 走通真实 PAT 登录→目录→设置→同步→关联全流程。
+- **浏览器验收**（`tests/run_e2e.mjs`）：独立端口启动真实后端 + `mock_pingcode.py`（返回小分页以实际走分页逻辑），使用 Edge/Chromium 对生产构建做真实交互；检查 console/page error、失败请求与外部请求并保存截图/JSON 报告。模拟上游包含 Ship 产品、工单、产品需求与原生关系端点。
+- **团队计划预览验证**：E2E 新增团队计划步骤（Plan/个人聚焦/Sprint）；真实缓存只读检查新增 `/team` 的 84 项时间轴、6 泳道、个人聚焦与 25 项 Sprint 检查，并生成 28/29/30 截图；不写真实 PingCode。
+- **真实环境验收**（`qa/seed_real_env.py`、`qa/configure_real_workspace.py`、`qa/run_real_ui_check.py`）：在用户授权的真实 PingCode 租户中，用 Ship 产品「Acme 客户服务云」承载工单→产品需求，用用户创建的 **Acme 研发平台**（RND）承载特性、**Acme 交付平台**（DLV）承载用户故事与任务；创建 6 人团队、11 条工单→需求关联、11 条需求→特性关联与 24 条本地交付关联，然后用 Edge 对真实看板、Sprint、详情、关联页、设置与 CSV 导出做只读核对。真实数据中故意保留 3 个错误与 3 个提醒，便于验证检查能力。
+- 自动化单元测试与 `tests/run_e2e.mjs` 不使用真实公司数据；演示数据全部为虚构。真实环境验收只使用用户授权的测试产品与项目；第一轮 scratch 项目已清空并标记“可删除”，详见 ACCEPTANCE。
+
+详细运行方式与最近结果见 [ACCEPTANCE.md](ACCEPTANCE.md)。

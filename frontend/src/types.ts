@@ -1,0 +1,383 @@
+export type Role = "requirement" | "feature" | "story" | "task" | "other";
+export type IssueCategory = "schedule" | "assignee" | "estimate" | "traceability" | "delivery";
+export type IssueSeverity = "error" | "warning" | "info";
+export type ViewKind = "quarter" | "sprint";
+
+export interface PersonRef {
+  id: string;
+  name: string;
+}
+
+export interface ProjectRef {
+  id: string;
+  name: string;
+  identifier: string;
+}
+
+export interface WorkitemState {
+  name: string;
+  type: string;
+}
+
+export interface SprintRef {
+  id: string;
+  name: string;
+}
+
+export interface TicketRef {
+  id: string;
+  key: string;
+  title: string;
+  state: { name: string; type: string } | null;
+  priority: string | null;
+  submitter: string | null;
+  company: string | null;
+  html_url: string | null;
+}
+
+export interface Issue {
+  id: string;
+  rule: string;
+  category: IssueCategory;
+  severity: IssueSeverity;
+  workitem_id: string;
+  related_workitem_id: string | null;
+  title: string;
+  message: string;
+}
+
+export interface DeliveryRollup {
+  child_role: "story" | "task";
+  child_count: number;
+  estimated_child_count: number;
+  missing_estimate_count: number;
+  child_estimate_hours: number;
+  parent_estimate_hours: number | null;
+  delta_hours: number | null;
+  ratio_percent: number | null;
+  under_threshold_percent: number;
+  status: "ok" | "over" | "under" | "incomplete" | "unknown";
+}
+
+export interface PlanNode {
+  id: string;
+  key: string;
+  short_id?: string | null;
+  title: string;
+  type_name: string;
+  role: Role;
+  project: ProjectRef;
+  assignee: PersonRef | null;
+  start: string | null;
+  due: string | null;
+  estimate_hours: number | null;
+  estimate_registered: boolean;
+  estimate_applicable: boolean;
+  story_points: number | null;
+  state: WorkitemState | null;
+  sprint: SprintRef | null;
+  html_url: string | null;
+  in_cycle: boolean;
+  context_only?: boolean;
+  rollup?: DeliveryRollup | null;
+  link_kind: "native" | "portfolio" | "idea" | null;
+  source_kind: "ship_idea" | "workitem";
+  tickets: TicketRef[];
+  issues: Issue[];
+  children: PlanNode[];
+}
+
+export interface WorkitemSummary {
+  id: string;
+  key: string;
+  title: string;
+  role: Role;
+  type_name: string;
+  project: ProjectRef;
+  assignee: PersonRef | null;
+  start: string | null;
+  due: string | null;
+  estimate_hours: number | null;
+  state: WorkitemState | null;
+  html_url: string | null;
+}
+
+export interface QuarterPeriod {
+  id: string;
+  label: string;
+  start: string;
+  end: string;
+}
+
+export interface SprintPeriod {
+  id: string;
+  label: string;
+  names: string[];
+  start: string;
+  end: string;
+  sprint_ids: string[];
+  project_ids: string[];
+  project_count: number;
+  status: "active" | "upcoming" | "closed";
+}
+
+export interface Periods {
+  quarters: QuarterPeriod[];
+  sprints: SprintPeriod[];
+}
+
+export interface BoardScope {
+  kind: ViewKind;
+  period_id: string | null;
+  label: string;
+  start: string | null;
+  end: string | null;
+  timezone: string;
+  sprint_ids: string[];
+}
+
+export interface RoleCounts {
+  requirement: number;
+  feature: number;
+  story: number;
+  task: number;
+  other: number;
+}
+
+export interface BoardSummary {
+  total_items: number;
+  by_role: RoleCounts;
+  issue_counts: {
+    schedule: number;
+    assignee: number;
+    estimate: number;
+    traceability: number;
+    delivery: number;
+    error: number;
+    warning: number;
+  };
+  affected_items: {
+    schedule: number;
+    assignee: number;
+    estimate: number;
+    traceability: number;
+    delivery: number;
+  };
+  assignee: { assigned: number; missing: number; rate: number };
+  estimate: {
+    registered: number;
+    missing: number;
+    invalid: number;
+    rate: number;
+    total_hours: number;
+  };
+  schedule: { checked: number; affected: number; rate: number };
+  traceability: {
+    score: number;
+    requirements: number;
+    requirements_with_feature: number;
+    requirements_without_feature: number;
+    features: number;
+    features_linked: number;
+    features_without_story: number;
+    features_without_requirement: number;
+    stories: number;
+    stories_with_task: number;
+    stories_unlinked: number;
+  };
+}
+
+export interface PeopleFacet {
+  id: string;
+  name: string;
+  count: number;
+}
+
+export interface ProjectFacet extends ProjectRef {
+  role: "parent" | "child";
+  count: number;
+}
+
+export interface SprintLoadPerson {
+  id: string;
+  name: string;
+  item_count: number;
+  story_count: number;
+  task_count: number;
+  task_hours: number;
+  missing_estimate_tasks: number;
+  capacity_hours: number;
+  ratio: number;
+  ratio_percent: number;
+  status: "over" | "near" | "ok" | "no_tasks";
+}
+
+export interface PlanningStandards {
+  capacity_hours_per_day: number;
+  capacity_workdays_per_week: number;
+  capacity_near_percent: number;
+  capacity_over_percent: number;
+  estimate_under_percent: number;
+}
+
+export interface SprintLoadSummary {
+  standards: PlanningStandards;
+  workdays: number;
+  capacity_hours: number;
+  item_count: number;
+  task_count: number;
+  estimated_task_count: number;
+  missing_estimate_task_count: number;
+  people: SprintLoadPerson[];
+}
+
+export interface BoardResponse {
+  scope: BoardScope;
+  generated_at: string;
+  synced_at: number | null;
+  timezone: string;
+  today: string;
+  requirements: PlanNode[];
+  orphan_features: PlanNode[];
+  unlinked_stories: PlanNode[];
+  summary: BoardSummary;
+  issues: Issue[];
+  people: PeopleFacet[];
+  projects: ProjectFacet[];
+  periods: Periods;
+  sprint_load?: SprintLoadSummary | null;
+}
+
+/** The demo login replaces this response shape atomically. */
+export interface SessionBase {
+  allow_demo: boolean;
+}
+
+export interface AnonymousSession extends SessionBase {
+  authenticated: false;
+  default_base_url: string;
+}
+
+export interface WorkspaceMeta {
+  has_settings: boolean;
+  synced_at: number | null;
+  synced_projects: number;
+  synced_items: number;
+  catalog_synced_at: number | null;
+}
+
+export interface AppUser {
+  id: string;
+  name: string;
+  username?: string;
+  email?: string | null;
+}
+
+export interface AuthSession extends SessionBase {
+  authenticated: true;
+  user: AppUser;
+  demo: boolean;
+  base_url: string;
+  csrf_token: string;
+  workspace: WorkspaceMeta;
+  timezone: string;
+}
+
+export type SessionInfo = AnonymousSession | AuthSession;
+
+export interface WorkitemType {
+  id: string;
+  name: string;
+  group: string;
+}
+
+export interface CatalogProject extends ProjectRef {
+  color: string;
+  template_type: string;
+  is_archived: number;
+  is_deleted: number;
+  types: WorkitemType[];
+}
+
+export interface ChildProjectConfig {
+  project_id: string;
+  story_type_ids: string[];
+  task_type_ids: string[];
+}
+
+export interface WorkspaceSettings {
+  product_id: string | null;
+  parent_project_id: string;
+  requirement_type_ids: string[];
+  feature_type_ids: string[];
+  child_projects: ChildProjectConfig[];
+  capacity_hours_per_day: number;
+  capacity_workdays_per_week: number;
+  capacity_near_percent: number;
+  capacity_over_percent: number;
+  estimate_under_percent: number;
+}
+
+export interface CatalogProduct {
+  id: string;
+  name: string;
+  identifier: string;
+  description: string;
+  color: string;
+  is_archived: number;
+  is_deleted: number;
+}
+
+export interface CatalogResponse {
+  projects: CatalogProject[];
+  products: CatalogProduct[];
+  settings: WorkspaceSettings | null;
+  source: "cache" | "remote" | "demo";
+  fetched_at: number | null;
+}
+
+export interface LinkRow {
+  feature_id: string;
+  story_id: string;
+  feature: WorkitemSummary | null;
+  story: WorkitemSummary | null;
+  valid: boolean;
+  reason: string | null;
+  created_at: string | null;
+  created_by_name: string;
+}
+
+export interface LinksResponse {
+  links: LinkRow[];
+  count: number;
+  valid_count: number;
+  invalid_count: number;
+}
+
+export interface LinkSuggestion {
+  feature: WorkitemSummary;
+  story: WorkitemSummary;
+  evidence: string;
+  matched_key: string;
+  field: "title" | "description";
+}
+
+export interface LinkSuggestionsResponse {
+  suggestions: LinkSuggestion[];
+  count: number;
+}
+
+export interface SearchResponse {
+  items: WorkitemSummary[];
+  total: number;
+}
+
+export interface SyncResponse {
+  synced_at: number;
+  projects: number;
+  items: number;
+  ideas: number;
+  tickets: number;
+  duration_ms: number;
+  demo: boolean;
+}

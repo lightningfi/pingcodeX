@@ -1,0 +1,997 @@
+{
+  "summary": {
+    "product": {
+      "id": "6834659d5aa4f1e899023fb5",
+      "identifier": "ACME",
+      "name": "Acme 客户服务云"
+    },
+    "projects": {
+      "RND": {
+        "id": "93a6006fb1641a226e3504c2",
+        "name": "Acme 研发平台",
+        "identifier": "RND",
+        "description": "",
+        "feature_type_id": "484ae991ad39371e8c1f2657"
+      },
+      "DELIVERY": {
+        "id": "0a1f07c680edb3b5e667ed78",
+        "name": "Acme 交付平台",
+        "identifier": "DLV",
+        "description": "",
+        "story_type_id": "26881b9581f21388ca40d3ea",
+        "task_type_id": "7150aee926d36f895b321dcb"
+      }
+    },
+    "requirements": 6,
+    "features": 12,
+    "stories": 25,
+    "tasks": 48,
+    "tickets": 14,
+    "converted_tickets": 11,
+    "idea_feature_links": 11,
+    "local_feature_story_links": 24
+  },
+  "ideas": {
+    "I1": {
+      "id": "3e6d6da4001738450df9ddce",
+      "key": "ACME-1",
+      "title": "企业微信与网页全渠道会话接入",
+      "owner": "林知夏",
+      "plan_from": {
+        "date": 1797177600,
+        "with_time": 0
+      },
+      "plan_to": {
+        "date": 1803657599,
+        "with_time": 0
+      }
+    },
+    "I2": {
+      "id": "2636a5a93a70eed95b5e6f07",
+      "key": "ACME-2",
+      "title": "智能客服工作台：知识推荐与会话摘要",
+      "owner": "林知夏",
+      "plan_from": {
+        "date": 1801411200,
+        "with_time": 0
+      },
+      "plan_to": {
+        "date": 1806076799,
+        "with_time": 0
+      }
+    },
+    "I3": {
+      "id": "b4d03dd4e66c4737e6ae46c4",
+      "key": "ACME-3",
+      "title": "工单智能分派与 SLA 预警",
+      "owner": "林知夏",
+      "plan_from": {
+        "date": 1797782400,
+        "with_time": 0
+      },
+      "plan_to": {
+        "date": 1805471999,
+        "with_time": 0
+      }
+    },
+    "I4": {
+      "id": "7911ebd4ba2d6348bbf9afe3",
+      "key": "ACME-4",
+      "title": "客服排班与技能组容量管理",
+      "owner": "林知夏",
+      "plan_from": {
+        "date": 1802016000,
+        "with_time": 0
+      },
+      "plan_to": {
+        "date": 1806076799,
+        "with_time": 0
+      }
+    },
+    "I5": {
+      "id": "49b9755e6affd07cee887076",
+      "key": "ACME-5",
+      "title": "统一身份认证与坐席权限精细化",
+      "owner": "周予安",
+      "plan_from": {
+        "date": 1797177600,
+        "with_time": 0
+      },
+      "plan_to": {
+        "date": 1803657599,
+        "with_time": 0
+      }
+    },
+    "I6": {
+      "id": "f5e147b755c5f83ac41d4370",
+      "key": "ACME-6",
+      "title": "客户满意度回访与质检抽样",
+      "owner": "林知夏",
+      "plan_from": {
+        "date": 1802620800,
+        "with_time": 0
+      },
+      "plan_to": {
+        "date": 1806076799,
+        "with_time": 0
+      }
+    }
+  },
+  "features": {
+    "F1": {
+      "id": "b20e9db068bc9e6eda3ee6aa",
+      "key": "RND-1",
+      "title": "企业微信扫码登录与技能组工作台",
+      "owner": "周予安"
+    },
+    "F2": {
+      "id": "e10c0352f2fb3c0bdb4b711f",
+      "key": "RND-2",
+      "title": "网页在线会话与邮件渠道统一接入",
+      "owner": "陈墨"
+    },
+    "F3": {
+      "id": "da97c4d82974cda2998c7563",
+      "key": "RND-3",
+      "title": "知识库语义检索与坐席侧推荐",
+      "owner": "苏晴"
+    },
+    "F4": {
+      "id": "6eafc93be5f71ab3642fc28a",
+      "key": "RND-4",
+      "title": "会话摘要与工单小结自动生成",
+      "owner": "周予安"
+    },
+    "F5": {
+      "id": "d7f33bf1d55a24b60412defa",
+      "key": "RND-5",
+      "title": "工单分派规则引擎与技能组路由",
+      "owner": "周予安"
+    },
+    "F6": {
+      "id": "fe061e4ac78c69f54457f702",
+      "key": "RND-6",
+      "title": "SLA 计时、超时预警与升级",
+      "owner": "苏晴"
+    },
+    "F7": {
+      "id": "49c93535b3a1572e4930f70c",
+      "key": "RND-7",
+      "title": "技能组排班表与容量预测",
+      "owner": "陈墨"
+    },
+    "F8": {
+      "id": "702087a43e295a7dc02207f7",
+      "key": "RND-8",
+      "title": "企业 SSO 与组织架构同步",
+      "owner": "苏晴"
+    },
+    "F9": {
+      "id": "7da5c4fe723379e687f90d0c",
+      "key": "RND-9",
+      "title": "坐席角色、技能与数据权限配置",
+      "owner": "陈墨"
+    },
+    "F10": {
+      "id": "c01c798efa38d2b4632337c4",
+      "key": "RND-10",
+      "title": "满意度回访问卷与触达任务",
+      "owner": "陈墨"
+    },
+    "F11": {
+      "id": "a8621b3c3de9a962b381b159",
+      "key": "RND-11",
+      "title": "质检抽样规则与复核工作台",
+      "owner": "何川"
+    },
+    "F12": {
+      "id": "e8ca944c4a23146892fbe22b",
+      "key": "RND-12",
+      "title": "开放平台 Webhook 事件订阅",
+      "owner": "周予安"
+    }
+  },
+  "stories": {
+    "S1": {
+      "id": "7bccf91e1742a8b58a37ab2e",
+      "key": "DLV-1",
+      "title": "企业微信扫码登录入口与回调处理",
+      "owner": "陈墨",
+      "sprint": true
+    },
+    "S2": {
+      "id": "b99b63a2610259ee6da170c2",
+      "key": "DLV-2",
+      "title": "技能组工作台路由与会话列表",
+      "owner": "陈墨",
+      "sprint": true
+    },
+    "S3": {
+      "id": "0534ce571a054bd530ee0d52",
+      "key": "DLV-3",
+      "title": "网页会话窗口与消息收发",
+      "owner": "陈墨",
+      "sprint": true
+    },
+    "S4": {
+      "id": "2eea9a92f92cf181064b2ce9",
+      "key": "DLV-4",
+      "title": "邮件渠道工单导入与去重",
+      "owner": "苏晴",
+      "sprint": false
+    },
+    "S5": {
+      "id": "25d40b379e2b993670f40608",
+      "key": "DLV-5",
+      "title": "客服工作台无障碍适配",
+      "owner": "唐可",
+      "sprint": false
+    },
+    "S6": {
+      "id": "b32f7756e06577fd6cc0d40b",
+      "key": "DLV-6",
+      "title": "知识库文档向量化与检索服务",
+      "owner": "苏晴",
+      "sprint": false
+    },
+    "S7": {
+      "id": "83863a9f6351fe91fcf7eb7b",
+      "key": "DLV-7",
+      "title": "坐席侧知识推荐面板",
+      "owner": "陈墨",
+      "sprint": false
+    },
+    "S8": {
+      "id": "bdde867325377830af917497",
+      "key": "DLV-8",
+      "title": "会话摘要生成与编辑确认",
+      "owner": "周予安",
+      "sprint": false
+    },
+    "S9": {
+      "id": "0c409c0698b9d189d6f6d526",
+      "key": "DLV-9",
+      "title": "摘要质量评测与敏感信息脱敏",
+      "owner": "何川",
+      "sprint": false
+    },
+    "S10": {
+      "id": "a811ae6d59509ca798b73027",
+      "key": "DLV-10",
+      "title": "分派规则配置与优先级匹配",
+      "owner": "苏晴",
+      "sprint": true
+    },
+    "S11": {
+      "id": "04c9829928d07bc9cf78ac7c",
+      "key": "DLV-11",
+      "title": "按技能组与负载的自动路由",
+      "owner": "周予安",
+      "sprint": true
+    },
+    "S12": {
+      "id": "070b7e0b0b65447beef2dd67",
+      "key": "DLV-12",
+      "title": "SLA 计时器与响应/解决时限",
+      "owner": "苏晴",
+      "sprint": false
+    },
+    "S13": {
+      "id": "2b5fad96991b52587870f5d2",
+      "key": "DLV-13",
+      "title": "超时预警与升级通知",
+      "owner": "何川",
+      "sprint": false
+    },
+    "S14": {
+      "id": "77c8aa4db301700a8d6d37d8",
+      "key": "DLV-14",
+      "title": "话务量预测与容量缺口看板",
+      "owner": "陈墨",
+      "sprint": false
+    },
+    "S15": {
+      "id": "903b35557eb87e9f6e883b2d",
+      "key": "DLV-15",
+      "title": "周排班表编辑与发布",
+      "owner": "陈墨",
+      "sprint": false
+    },
+    "S16": {
+      "id": "79d120187fdc7e5383fa3ceb",
+      "key": "DLV-16",
+      "title": "OIDC 单点登录与账号绑定",
+      "owner": "苏晴",
+      "sprint": true
+    },
+    "S17": {
+      "id": "7fd0ceef9bbcd089c216e460",
+      "key": "DLV-17",
+      "title": "组织架构与客服技能组同步",
+      "owner": "苏晴",
+      "sprint": true
+    },
+    "S18": {
+      "id": "235a149007dc12406eda16da",
+      "key": "DLV-18",
+      "title": "角色权限矩阵配置界面",
+      "owner": "陈墨",
+      "sprint": true
+    },
+    "S19": {
+      "id": "e322101ac0746ed00d25fbe7",
+      "key": "DLV-19",
+      "title": "技能组数据范围隔离",
+      "owner": "苏晴",
+      "sprint": false
+    },
+    "S20": {
+      "id": "d04bd2a79783e4bcc536e75a",
+      "key": "DLV-20",
+      "title": "满意度问卷配置与发送",
+      "owner": "陈墨",
+      "sprint": false
+    },
+    "S21": {
+      "id": "39ae1a5adbe38669f56310d4",
+      "key": "DLV-21",
+      "title": "回访链接与结果回收",
+      "owner": "苏晴",
+      "sprint": false
+    },
+    "S22": {
+      "id": "71f6cbaa6772b482eb13dbf9",
+      "key": "DLV-22",
+      "title": "质检抽样规则与任务生成",
+      "owner": "苏晴",
+      "sprint": false
+    },
+    "S23": {
+      "id": "0e169dd76743fbd8b00855e1",
+      "key": "DLV-23",
+      "title": "质检复核工作台与评分记录",
+      "owner": "何川",
+      "sprint": false
+    },
+    "S24": {
+      "id": "16073252ff8bfabad4a723d6",
+      "key": "DLV-24",
+      "title": "Webhook 订阅配置与签名校验",
+      "owner": "苏晴",
+      "sprint": false
+    },
+    "S25": {
+      "id": "e98e17dd37e3f4fdaaeb87dc",
+      "key": "DLV-25",
+      "title": "帮助中心改版视觉走查",
+      "owner": "唐可",
+      "sprint": false
+    }
+  },
+  "tasks": {
+    "T1a": {
+      "id": "276fb8183b4e2ba83d977975",
+      "key": "DLV-26",
+      "title": "实现扫码登录页与二维码状态轮询",
+      "owner": "陈墨",
+      "parent": "S1",
+      "sprint": true
+    },
+    "T1b": {
+      "id": "514b510da2a09bfbed28fe16",
+      "key": "DLV-27",
+      "title": "接入企业微信 OAuth 回调并换取用户信息",
+      "owner": "苏晴",
+      "parent": "S1",
+      "sprint": true
+    },
+    "T2a": {
+      "id": "67105df8313f1c662f1a8f77",
+      "key": "DLV-28",
+      "title": "工作台会话列表与筛选栏开发",
+      "owner": "陈墨",
+      "parent": "S2",
+      "sprint": true
+    },
+    "T2b": {
+      "id": "69cf5eceb79144fecc791e14",
+      "key": "DLV-29",
+      "title": "按技能组加载待处理会话队列",
+      "owner": "苏晴",
+      "parent": "S2",
+      "sprint": true
+    },
+    "T2c": {
+      "id": "eccfdc73c154b120e24e2dbf",
+      "key": "DLV-30",
+      "title": "登录异常提示与重试引导",
+      "owner": "陈墨",
+      "parent": "S2",
+      "sprint": true
+    },
+    "T3a": {
+      "id": "c90f442e0345a7550bd9cd78",
+      "key": "DLV-31",
+      "title": "在线会话窗口组件与消息流",
+      "owner": "陈墨",
+      "parent": "S3",
+      "sprint": true
+    },
+    "T3b": {
+      "id": "2d06d0c5d964616e2aa02dfd",
+      "key": "DLV-32",
+      "title": "消息幂等与断线重连处理",
+      "owner": "苏晴",
+      "parent": "S3",
+      "sprint": true
+    },
+    "T4a": {
+      "id": "b2180245489994352d51611b",
+      "key": "DLV-33",
+      "title": "解析邮件附件并创建会话",
+      "owner": "苏晴",
+      "parent": "S4",
+      "sprint": false
+    },
+    "T4b": {
+      "id": "2fdb61ac4fcd1c2399f6235d",
+      "key": "DLV-34",
+      "title": "同一发件人重复邮件合并",
+      "owner": "苏晴",
+      "parent": "S4",
+      "sprint": false
+    },
+    "T6a": {
+      "id": "9df29288a8570c2be90e9b6d",
+      "key": "DLV-35",
+      "title": "知识文档分块与向量索引任务",
+      "owner": "苏晴",
+      "parent": "S6",
+      "sprint": false
+    },
+    "T6b": {
+      "id": "2e7f4e9ca4c0f95db9c6aca9",
+      "key": "DLV-36",
+      "title": "相似知识检索 API 与相关性排序",
+      "owner": "苏晴",
+      "parent": "S6",
+      "sprint": false
+    },
+    "T7a": {
+      "id": "6f7e29c2c039d329fd2cd372",
+      "key": "DLV-37",
+      "title": "会话侧边栏知识推荐卡片",
+      "owner": "陈墨",
+      "parent": "S7",
+      "sprint": false
+    },
+    "T7b": {
+      "id": "d781be9242ea30bac8a1de1d",
+      "key": "DLV-38",
+      "title": "推荐结果反馈与采纳埋点",
+      "owner": "陈墨",
+      "parent": "S7",
+      "sprint": false
+    },
+    "T8a": {
+      "id": "e7855685c89126bb5f27d63f",
+      "key": "DLV-39",
+      "title": "会话摘要模型调用与结构化输出",
+      "owner": "周予安",
+      "parent": "S8",
+      "sprint": false
+    },
+    "T8b": {
+      "id": "798d37c024df24259879f7f4",
+      "key": "DLV-40",
+      "title": "摘要预览、编辑与一键写入工单",
+      "owner": "陈墨",
+      "parent": "S8",
+      "sprint": false
+    },
+    "T9a": {
+      "id": "da9423b12341c0b808dfd6b0",
+      "key": "DLV-41",
+      "title": "整理摘要评测集并执行人工复核",
+      "owner": "何川",
+      "parent": "S9",
+      "sprint": false
+    },
+    "T9b": {
+      "id": "745c5177fa8d1abf5ccfe2cd",
+      "key": "DLV-42",
+      "title": "手机号与证件号脱敏规则配置",
+      "owner": "苏晴",
+      "parent": "S9",
+      "sprint": false
+    },
+    "T10a": {
+      "id": "25169c912bf28639c30ec94e",
+      "key": "DLV-43",
+      "title": "规则模型与优先级计算实现",
+      "owner": "苏晴",
+      "parent": "S10",
+      "sprint": true
+    },
+    "T10b": {
+      "id": "99bc3fd7e213955eb6741c7f",
+      "key": "DLV-44",
+      "title": "分派规则管理接口开发",
+      "owner": "苏晴",
+      "parent": "S10",
+      "sprint": true
+    },
+    "T11a": {
+      "id": "a85469ad44c9b229a62f5582",
+      "key": "DLV-45",
+      "title": "技能组路由与坐席容量权重",
+      "owner": "周予安",
+      "parent": "S11",
+      "sprint": true
+    },
+    "T11b": {
+      "id": "12b9ebbe8cdafb3704d81d72",
+      "key": "DLV-46",
+      "title": "分派结果审计与手工改派入口",
+      "owner": "陈墨",
+      "parent": "S11",
+      "sprint": true
+    },
+    "T12a": {
+      "id": "e59fd1c3af70b2810d1225bd",
+      "key": "DLV-47",
+      "title": "SLA 规则与工作日历配置",
+      "owner": "苏晴",
+      "parent": "S12",
+      "sprint": false
+    },
+    "T12b": {
+      "id": "053048b0eceac1e33ce27a6e",
+      "key": "DLV-48",
+      "title": "SLA 计时与暂停/恢复逻辑",
+      "owner": "苏晴",
+      "parent": "S12",
+      "sprint": false
+    },
+    "T13a": {
+      "id": "507f564586dcca9aba257f4b",
+      "key": "DLV-49",
+      "title": "预警任务调度与通知模板",
+      "owner": "苏晴",
+      "parent": "S13",
+      "sprint": false
+    },
+    "T13b": {
+      "id": "2ef9152354b6fbd184ae9948",
+      "key": "DLV-50",
+      "title": "升级通知与主管工作台联动验证",
+      "owner": null,
+      "parent": "S13",
+      "sprint": false
+    },
+    "T14a": {
+      "id": "58b0a8f436c111c7b9559379",
+      "key": "DLV-51",
+      "title": "历史话务量聚合与预测接口",
+      "owner": "苏晴",
+      "parent": "S14",
+      "sprint": false
+    },
+    "T14b": {
+      "id": "8eff2609d233d5dc7315b978",
+      "key": "DLV-52",
+      "title": "容量缺口图与人员配置建议",
+      "owner": "陈墨",
+      "parent": "S14",
+      "sprint": false
+    },
+    "T15a": {
+      "id": "9993069ed7cb20f30c6c1865",
+      "key": "DLV-53",
+      "title": "排班表拖拽编辑与冲突校验",
+      "owner": "陈墨",
+      "parent": "S15",
+      "sprint": false
+    },
+    "T15b": {
+      "id": "8537ab576f98a2fdbf7b9560",
+      "key": "DLV-54",
+      "title": "排班发布与员工通知",
+      "owner": "苏晴",
+      "parent": "S15",
+      "sprint": false
+    },
+    "T16a": {
+      "id": "40c4c29c546bc53575b8e477",
+      "key": "DLV-55",
+      "title": "接入 OIDC 授权码流程",
+      "owner": "苏晴",
+      "parent": "S16",
+      "sprint": true
+    },
+    "T16b": {
+      "id": "b3f0e07e3d7653d7710d7dfe",
+      "key": "DLV-56",
+      "title": "SSO 首次登录账号绑定与异常提示",
+      "owner": "陈墨",
+      "parent": "S16",
+      "sprint": true
+    },
+    "T17a": {
+      "id": "3dfa71876889f79b956baf6e",
+      "key": "DLV-57",
+      "title": "同步企业部门与员工目录",
+      "owner": "苏晴",
+      "parent": "S17",
+      "sprint": true
+    },
+    "T17b": {
+      "id": "c6e924c8b67759c7e239f50d",
+      "key": "DLV-58",
+      "title": "技能组与员工关系导入",
+      "owner": "苏晴",
+      "parent": "S17",
+      "sprint": true
+    },
+    "T18a": {
+      "id": "953bb50fb031c86f32818713",
+      "key": "DLV-59",
+      "title": "角色列表与权限点勾选交互",
+      "owner": "陈墨",
+      "parent": "S18",
+      "sprint": true
+    },
+    "T18b": {
+      "id": "6138ffcbbc34523e284b4bda",
+      "key": "DLV-60",
+      "title": "权限变更审计日志写入",
+      "owner": "苏晴",
+      "parent": "S18",
+      "sprint": true
+    },
+    "T19a": {
+      "id": "79fd0439bc7ecba2b8c83783",
+      "key": "DLV-61",
+      "title": "会话与工单查询数据范围拦截",
+      "owner": "苏晴",
+      "parent": "S19",
+      "sprint": false
+    },
+    "T19b": {
+      "id": "4de4263a2529b784db17fa18",
+      "key": "DLV-62",
+      "title": "越权访问提示与权限校验测试",
+      "owner": "何川",
+      "parent": "S19",
+      "sprint": false
+    },
+    "T20a": {
+      "id": "83cbae8ba591598fa04614eb",
+      "key": "DLV-63",
+      "title": "问卷模板配置与素材上传",
+      "owner": "陈墨",
+      "parent": "S20",
+      "sprint": false
+    },
+    "T20b": {
+      "id": "a27a4820eb1600f84898c6eb",
+      "key": "DLV-64",
+      "title": "会话结束触发回访任务",
+      "owner": "苏晴",
+      "parent": "S20",
+      "sprint": false
+    },
+    "T21a": {
+      "id": "4a6d644c734ef393f0d7d7f5",
+      "key": "DLV-65",
+      "title": "短信/邮件回访链接生成",
+      "owner": "苏晴",
+      "parent": "S21",
+      "sprint": false
+    },
+    "T21b": {
+      "id": "457e3a8f402ab7712034ea4f",
+      "key": "DLV-66",
+      "title": "满意度结果回写与统计接口",
+      "owner": "苏晴",
+      "parent": "S21",
+      "sprint": false
+    },
+    "T22a": {
+      "id": "2ef8c38a7b7f6efc55fc0c94",
+      "key": "DLV-67",
+      "title": "抽样比例与风险标签规则",
+      "owner": "苏晴",
+      "parent": "S22",
+      "sprint": false
+    },
+    "T22b": {
+      "id": "99be251e10674d47c1321da3",
+      "key": "DLV-68",
+      "title": "每日质检任务生成与分配",
+      "owner": "苏晴",
+      "parent": "S22",
+      "sprint": false
+    },
+    "T23a": {
+      "id": "bbac66444052b8eba3d384f3",
+      "key": "DLV-69",
+      "title": "质检任务列表与评分表单",
+      "owner": "陈墨",
+      "parent": "S23",
+      "sprint": false
+    },
+    "T23b": {
+      "id": "bbace15b24de912605a5e28f",
+      "key": "DLV-70",
+      "title": "复核记录留档与导出",
+      "owner": "何川",
+      "parent": "S23",
+      "sprint": false
+    },
+    "T24a": {
+      "id": "316298b767df2c41a45cd3ef",
+      "key": "DLV-71",
+      "title": "订阅配置与事件过滤接口",
+      "owner": "苏晴",
+      "parent": "S24",
+      "sprint": false
+    },
+    "T24b": {
+      "id": "059210388564bef890906d21",
+      "key": "DLV-72",
+      "title": "Webhook 签名与重试机制",
+      "owner": "苏晴",
+      "parent": "S24",
+      "sprint": false
+    },
+    "T25a": {
+      "id": "3310bfafe63513a1d33306dc",
+      "key": "DLV-73",
+      "title": "输出帮助中心视觉走查报告",
+      "owner": "唐可",
+      "parent": "S25",
+      "sprint": false
+    }
+  },
+  "tickets": {
+    "T1": {
+      "id": "50ea051c5ba7bf5e77160648",
+      "key": "ACME-T1",
+      "title": "希望支持企业微信扫码登录客服工作台",
+      "idea_key": "I1",
+      "state": "已计划",
+      "priority": "P0",
+      "customer": "星河零售",
+      "channel": "Acme 客户服务云",
+      "submitter": {
+        "id": "bfce4dd26ef55178fcbce91cc761a288",
+        "url": "https://open.pingcode.com/v2/directory/users/bfce4dd26ef55178fcbce91cc761a288",
+        "name": "18309112808",
+        "display_name": "wang",
+        "avatar": null
+      }
+    },
+    "T2": {
+      "id": "578a0839779fdb62c93ef797",
+      "key": "ACME-T2",
+      "title": "官网在线会话希望支持发送图片和附件",
+      "idea_key": "I1",
+      "state": "已计划",
+      "priority": "P2",
+      "customer": "青禾电商",
+      "channel": "Acme 客户服务云",
+      "submitter": {
+        "id": "bfce4dd26ef55178fcbce91cc761a288",
+        "url": "https://open.pingcode.com/v2/directory/users/bfce4dd26ef55178fcbce91cc761a288",
+        "name": "18309112808",
+        "display_name": "wang",
+        "avatar": null
+      }
+    },
+    "T3": {
+      "id": "d2d400a1ccc0ead9aa5e8ce9",
+      "key": "ACME-T3",
+      "title": "客服处理工单时找不到相关知识",
+      "idea_key": "I2",
+      "state": "已计划",
+      "priority": "P1",
+      "customer": "星河零售",
+      "channel": "Acme 客户服务云",
+      "submitter": {
+        "id": "bfce4dd26ef55178fcbce91cc761a288",
+        "url": "https://open.pingcode.com/v2/directory/users/bfce4dd26ef55178fcbce91cc761a288",
+        "name": "18309112808",
+        "display_name": "wang",
+        "avatar": null
+      }
+    },
+    "T4": {
+      "id": "c341477228dc60688f226122",
+      "key": "ACME-T4",
+      "title": "希望自动生成会话摘要，减少重复填写工单",
+      "idea_key": "I2",
+      "state": "已计划",
+      "priority": "P2",
+      "customer": "远山制造",
+      "channel": "Acme 客户服务云",
+      "submitter": {
+        "id": "bfce4dd26ef55178fcbce91cc761a288",
+        "url": "https://open.pingcode.com/v2/directory/users/bfce4dd26ef55178fcbce91cc761a288",
+        "name": "18309112808",
+        "display_name": "wang",
+        "avatar": null
+      }
+    },
+    "T5": {
+      "id": "c895ba7b43a7d4b89361fe47",
+      "key": "ACME-T5",
+      "title": "工单分派不均，希望按技能组自动流转",
+      "idea_key": "I3",
+      "state": "已计划",
+      "priority": "P1",
+      "customer": "远山制造",
+      "channel": "Acme 客户服务云",
+      "submitter": {
+        "id": "bfce4dd26ef55178fcbce91cc761a288",
+        "url": "https://open.pingcode.com/v2/directory/users/bfce4dd26ef55178fcbce91cc761a288",
+        "name": "18309112808",
+        "display_name": "wang",
+        "avatar": null
+      }
+    },
+    "T6": {
+      "id": "a637b8e38232d419659a08f3",
+      "key": "ACME-T6",
+      "title": "希望 SLA 即将超时前自动提醒主管",
+      "idea_key": "I3",
+      "state": "已计划",
+      "priority": "P1",
+      "customer": "青禾电商",
+      "channel": "Acme 客户服务云",
+      "submitter": {
+        "id": "bfce4dd26ef55178fcbce91cc761a288",
+        "url": "https://open.pingcode.com/v2/directory/users/bfce4dd26ef55178fcbce91cc761a288",
+        "name": "18309112808",
+        "display_name": "wang",
+        "avatar": null
+      }
+    },
+    "T7": {
+      "id": "a52e7c80056331e52ca09a73",
+      "key": "ACME-T7",
+      "title": "希望根据历史话务量生成客服排班表",
+      "idea_key": "I4",
+      "state": "已计划",
+      "priority": "P2",
+      "customer": "星河零售",
+      "channel": "Acme 客户服务云",
+      "submitter": {
+        "id": "bfce4dd26ef55178fcbce91cc761a288",
+        "url": "https://open.pingcode.com/v2/directory/users/bfce4dd26ef55178fcbce91cc761a288",
+        "name": "18309112808",
+        "display_name": "wang",
+        "avatar": null
+      }
+    },
+    "T8": {
+      "id": "0b3bb6ce229621adb2b2be60",
+      "key": "ACME-T8",
+      "title": "希望企业 SSO 登录并自动同步组织架构",
+      "idea_key": "I5",
+      "state": "已计划",
+      "priority": "P0",
+      "customer": "远山制造",
+      "channel": "Acme 客户服务云",
+      "submitter": {
+        "id": "bfce4dd26ef55178fcbce91cc761a288",
+        "url": "https://open.pingcode.com/v2/directory/users/bfce4dd26ef55178fcbce91cc761a288",
+        "name": "18309112808",
+        "display_name": "wang",
+        "avatar": null
+      }
+    },
+    "T9": {
+      "id": "7d5e0c982998c053ff99134a",
+      "key": "ACME-T9",
+      "title": "不同技能组只能看自己队列，权限需要隔离",
+      "idea_key": "I5",
+      "state": "已计划",
+      "priority": "P1",
+      "customer": "青禾电商",
+      "channel": "Acme 客户服务云",
+      "submitter": {
+        "id": "bfce4dd26ef55178fcbce91cc761a288",
+        "url": "https://open.pingcode.com/v2/directory/users/bfce4dd26ef55178fcbce91cc761a288",
+        "name": "18309112808",
+        "display_name": "wang",
+        "avatar": null
+      }
+    },
+    "T10": {
+      "id": "fc24bd1de0d804e6181d671b",
+      "key": "ACME-T10",
+      "title": "希望会话结束后自动发送满意度回访",
+      "idea_key": "I6",
+      "state": "已计划",
+      "priority": "P2",
+      "customer": "星河零售",
+      "channel": "Acme 客户服务云",
+      "submitter": {
+        "id": "bfce4dd26ef55178fcbce91cc761a288",
+        "url": "https://open.pingcode.com/v2/directory/users/bfce4dd26ef55178fcbce91cc761a288",
+        "name": "18309112808",
+        "display_name": "wang",
+        "avatar": null
+      }
+    },
+    "T11": {
+      "id": "987d418417a54d4711a84f94",
+      "key": "ACME-T11",
+      "title": "质检抽样偏少，且缺少复核记录",
+      "idea_key": "I6",
+      "state": "已计划",
+      "priority": "P2",
+      "customer": "青禾电商",
+      "channel": "Acme 客户服务云",
+      "submitter": {
+        "id": "bfce4dd26ef55178fcbce91cc761a288",
+        "url": "https://open.pingcode.com/v2/directory/users/bfce4dd26ef55178fcbce91cc761a288",
+        "name": "18309112808",
+        "display_name": "wang",
+        "avatar": null
+      }
+    },
+    "T12": {
+      "id": "bbf1be3bdf083298c4866429",
+      "key": "ACME-T12",
+      "title": "希望支持导出历史会话录音",
+      "idea_key": null,
+      "state": "待处理",
+      "priority": "P3",
+      "customer": "星河零售",
+      "channel": "Acme 客户服务云",
+      "submitter": {
+        "id": "bfce4dd26ef55178fcbce91cc761a288",
+        "url": "https://open.pingcode.com/v2/directory/users/bfce4dd26ef55178fcbce91cc761a288",
+        "name": "18309112808",
+        "display_name": "wang",
+        "avatar": null
+      }
+    },
+    "T13": {
+      "id": "6cb9eb27175ff78c8ac9deb5",
+      "key": "ACME-T13",
+      "title": "移动端工单列表加载较慢",
+      "idea_key": null,
+      "state": "待处理",
+      "priority": "P2",
+      "customer": "远山制造",
+      "channel": "Acme 客户服务云",
+      "submitter": {
+        "id": "bfce4dd26ef55178fcbce91cc761a288",
+        "url": "https://open.pingcode.com/v2/directory/users/bfce4dd26ef55178fcbce91cc761a288",
+        "name": "18309112808",
+        "display_name": "wang",
+        "avatar": null
+      }
+    },
+    "T14": {
+      "id": "157a52ef27b59304b363cb03",
+      "key": "ACME-T14",
+      "title": "希望开放 Webhook 事件订阅，便于对接内部系统",
+      "idea_key": null,
+      "state": "待处理",
+      "priority": "P2",
+      "customer": "云帆物流",
+      "channel": "Acme 客户服务云",
+      "submitter": {
+        "id": "bfce4dd26ef55178fcbce91cc761a288",
+        "url": "https://open.pingcode.com/v2/directory/users/bfce4dd26ef55178fcbce91cc761a288",
+        "name": "18309112808",
+        "display_name": "wang",
+        "avatar": null
+      }
+    }
+  }
+}

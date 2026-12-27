@@ -1,0 +1,145 @@
+import type {
+  AuthSession,
+  BoardResponse,
+  CatalogResponse,
+  LinksResponse,
+  LinkSuggestionsResponse,
+  SearchResponse,
+  SessionInfo,
+  SyncResponse,
+  ViewKind,
+  WorkspaceSettings,
+} from "./types";
+
+export class ApiError extends Error {
+  status: number;
+  code: string;
+  details?: unknown;
+
+  constructor(status: number, code: string, message: string, details?: unknown) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.code = code;
+    this.details = details;
+  }
+}
+
+let csrfToken = "";
+
+export function setCsrfToken(value: string): void {
+  csrfToken = value || "";
+}
+
+function errorFromPayload(status: number, payload: unknown): ApiError {
+  const error = (payload as { error?: { code?: string; message?: string; details?: unknown } } | null)?.error;
+  return new ApiError(
+    status,
+    error?.code || `HTTP_${status}`,
+    error?.message || "请求失败，请稍后重试。",
+    error?.details,
+  );
+}
+
+async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const method = (init.method || "GET").toUpperCase();
+  const headers = new Headers(init.headers || {});
+  headers.set("Accept", "application/json");
+  if (init.body) headers.set("Content-Type", "application/json");
+  if (method !== "GET" && method !== "HEAD" && csrfToken) {
+    headers.set("X-CSRF-Token", csrfToken);
+  }
+  let response: Response;
+  try {
+    response = await fetch(`/api${path}`, {
+      ...init,
+      method,
+      headers,
+      credentials: "same-origin",
+    });
+  } catch {
+    throw new ApiError(0, "NETWORK_ERROR", "无法连接后端服务，请确认服务已启动或网络可用。");
+  }
+  let payload: unknown = null;
+  try {
+    payload = await response.json();
+  } catch {
+    payload = null;
+  }
+  if (!response.ok) throw errorFromPayload(response.status, payload);
+  return payload as T;
+}
+
+async function requestBlob(path: string): Promise<{ blob: Blob; filename: string | null }> {
+  let response: Response;
+  try {
+    response = await fetch(`/api${path}`, {
+      headers: { Accept: "text/csv" },
+      credentials: "same-origin",
+    });
+  } catch {
+    throw new ApiError(0, "NETWORK_ERROR", "无法连接后端服务，请确认服务已启动或网络可用。");
+  }
+  if (!response.ok) {
+    let payload: unknown = null;
+    try {
+      payload = await response.json();
+    } catch {
+      payload = null;
+    }
+    throw errorFromPayload(response.status, payload);
+  }
+  const disposition = response.headers.get("content-disposition") || "";
+  const match = disposition.match(/filename="?([^";]+)"?/i);
+  return { blob: await response.blob(), filename: match?.[1] || null };
+}
+
+export const api = {
+  session: () => request<SessionInfo>("/session"),
+  login: (token: string, baseUrl?: string) =>
+    request<AuthSession>("/session", {
+      method: "POST",
+      body: JSON.stringify({ token, base_url: baseUrl || null }),
+    }),
+  demoLogin: () => request<AuthSession>("/session/demo", { method: "POST" }),
+  logout: () => request<{ ok: boolean }>("/session", { method: "DELETE" }),
+  catalog: (refresh = false) =>
+    request<CatalogResponse>(`/catalog${refresh ? "?refresh=true" : ""}`),
+  saveSettings: (settings: WorkspaceSettings) =>
+    request<{ settings: WorkspaceSettings; workspace: AuthSession["workspace"] }>("/settings", {
+      method: "PUT",
+      body: JSON.stringify(settings),
+    }),
+  sync: () => request<SyncResponse>("/sync", { method: "POST" }),
+  board: (view: ViewKind, periodId?: string | null) => {
+    const params = new URLSearchParams({ view });
+    if (periodId) params.set("period", periodId);
+    return request<BoardResponse>(`/board?${params.toString()}`);
+  },
+  exportCsv: (view: ViewKind, periodId?: string | null) => {
+    const params = new URLSearchParams({ view });
+    if (periodId) params.set("period", periodId);
+    return requestBlob(`/board/export.csv?${params.toString()}`);
+  },
+  links: () => request<LinksResponse>("/links"),
+  linkSuggestions: () => request<LinkSuggestionsResponse>("/link-suggestions"),
+  addLink: (featureId: string, storyId: string) =>
+    request<{ ok: boolean; link: unknown }>("/links", {
+      method: "POST",
+      body: JSON.stringify({ feature_id: featureId, story_id: storyId }),
+    }),
+  deleteLink: (featureId: string, storyId: string) =>
+    request<{ ok: boolean }>(
+      `/links/${encodeURIComponent(featureId)}/${encodeURIComponent(storyId)}`,
+      { method: "DELETE" },
+    ),
+  searchWorkitems: (role: "feature" | "story" | "requirement" | "task" | "any", q: string, limit = 30) => {
+    const params = new URLSearchParams({ role, q, limit: String(limit) });
+    return request<SearchResponse>(`/workitems/search?${params.toString()}`);
+  },
+};
+
+export function errorMessage(error: unknown, fallback = "操作失败，请稍后重试。"): string {
+  if (error instanceof Error && error.message) return error.message;
+  return fallback;
+}

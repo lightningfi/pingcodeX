@@ -1,0 +1,30 @@
+# Put this server block in front of Traceboard when serving over HTTPS.
+# Adapt server_name, certificate paths and upstream host/port.
+
+server {
+    listen 443 ssl http2;
+    server_name traceboard.corp.example;
+
+    ssl_certificate     /etc/nginx/certs/traceboard.crt;
+    ssl_certificate_key /etc/nginx/certs/traceboard.key;
+
+    client_max_body_size 1m;
+
+    location / {
+        proxy_pass http://127.0.0.1:8000;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        # Sync can take a while for large workspaces.
+        proxy_read_timeout 180s;
+        proxy_send_timeout 180s;
+    }
+}
+
+server {
+    listen 80;
+    server_name traceboard.corp.example;
+    return 301 https://$host$request_uri;
+}

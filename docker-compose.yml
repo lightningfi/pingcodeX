@@ -1,0 +1,21 @@
+services:
+  traceboard:
+    image: traceboard:1.0.0
+    build:
+      context: .
+      dockerfile: Dockerfile.offline
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      # Inside the container the volume is always /data and the static bundle
+      # always lives at /app/frontend/dist.
+      SCRUM_VIEW_DATA_DIR: /data
+      SCRUM_VIEW_FRONTEND_DIST: /app/frontend/dist
+    ports:
+      - "8080:8000"
+    volumes:
+      - traceboard-data:/data
+
+volumes:
+  traceboard-data:

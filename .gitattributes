@@ -1,0 +1,4 @@
+# 本仓库内联了离线分发包（vendor/ 下的 wheels 与 npm 缓存、frontend/dist 构建产物），
+# 并以 vendor/SHA256SUMS.txt 做逐字节校验。
+# 因此禁用换行符转换，确保 clone/checkout 后的文件与原始字节完全一致。
+* -text
