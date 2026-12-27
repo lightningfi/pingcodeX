@@ -193,11 +193,11 @@ links(
 4. **索引工作项**：按 ID 去重；建立原生子项列表、日期缓存、祖先链缓存、原生后代集合。
 5. **角色与原生关联**：使用配置中的研发项目特性类型、交付项目故事/任务类型标记角色；将原生 `idea → workitem` 关系解析为产品需求→特性边（`link_kind:"idea"`）。本地特性→故事边（`link_kind:"portfolio"`）仅保留两端存在且角色正确的记录。
 6. **构建完整树**：以产品需求为根，追加其原生关联特性；特性追加本地关联故事及其原生子树（同一故事可在多个特性下重复）；再沿原生 `parent_id` 展开任务。递归带路径集合防环。
-7. **周期纳入**：对每个根树计算所有出现节点 ID，若任一节点 `own_in_cycle` 为真则保留整棵树。`own_in_cycle` 取决于日期区间相交或 Sprint 归属。未关联产品需求的特性、待关联故事按同样规则保留。
-8. **收集唯一节点/边**：从已保留树中去重得到 `included_ids`、`edge_pairs`、`portfolio_edges`、`idea_feature_edges`。
-9. **注册问题**：工作项级问题 + 边级问题 + 追溯缺口提醒；问题带唯一 ID，同一问题只进入扁平列表一次。
-10. **渲染树**：把节点全局问题 + 该出现位置的边级问题合并到每个 `node.issues`；共享故事在不同特性下携带不同的边级问题。
-11. **汇总与分面**：角色计数、接口汇总、人员计数、项目计数、周期选项；`project` 分面不把产品管理产品当作项目。
+7. **周期纳入**：季度对每个根树按日期相交判断后保留完整树；Sprint 只把 `sprint.id ∈ scope.sprint_ids` 的工作项当作承诺项，并保留通向它们的祖先路径，裁掉非承诺兄弟分支；上下文祖先标记 `context_only=true`、`in_cycle=false`，不参与检查与负荷。
+8. **收集节点/边**：从保留树去重得到 `included_ids`、`edge_pairs`、`portfolio_edges`、`idea_feature_edges`；`check_ids` = 季度全部纳入节点 / Sprint 承诺项集合。`children_by_parent` 供拆分闭环使用。
+9. **注册问题**：基础工作项/边/追溯问题只对 `check_ids`；季度再按 `feature→story`、`story→task` 汇总直属子项预估生成 `delivery` 问题与 `rollup`；Sprint 对承诺任务检查窗口（完全在外=错误、晚于结束=提醒）并计算 `sprint_load`（叶子任务、容量与成员状态）。问题带唯一 ID，同一问题只进入扁平列表一次。
+10. **渲染树**：每个节点带全局问题 + 该出现位置的边级问题、`context_only`、`rollup`；共享故事在不同特性下携带不同的边级问题。
+11. **汇总与分面**：角色计数、接口汇总（含 `delivery`）、人员/项目计数、周期选项；Sprint 附 `sprint_load`（含标准、工作日、容量、成员负荷）。`project` 分面不把产品管理产品当作项目。
 
 输出是完整 JSON（`GET /api/board`），结构见 `docs/API.md`。
 
@@ -215,12 +215,12 @@ links(
 | `src/api.ts` | 同源 fetch 封装、错误标准化、CSRF Header、Blob 导出 |
 | `src/types.ts` | 与后端 JSON 对齐的 TypeScript 类型 |
 | `src/pages/LoginPage.tsx` | 品牌 Hero、内联追溯示意图、PAT 表单、API 根地址、演示入口 |
-| `src/pages/BoardPage.tsx` | 追溯检查页：季度/Sprint、检查筛选、问题负责人快筛与“只看问题项”、搜索/负责人/项目筛选、树裁剪、周期 URL 同步、CSV、刷新、状态；**无 KPI 卡片** |
+| `src/pages/BoardPage.tsx` | 追溯检查页：季度整体交付 / Sprint 承诺排期、检查筛选（含 `delivery`）、问题负责人快筛与“只看问题项”、Sprint 成员负荷面板、搜索/负责人/项目筛选、树裁剪、周期 URL 同步、CSV、刷新、状态；**无 KPI 卡片** |
 | `src/pages/TeamPlanPage.tsx` | **任务1预览**：`/team` 的 Jira Timeline 风格团队计划——成员泳道、Plan 周时间轴、Sprint 日时间轴、成员聚焦 URL、搜索、只看问题项、问题整行/整条着色、详情抽屉；当前只读，默认落地页与认证未改 |
 | `src/pages/LinksPage.tsx` | 交付关联：已建立关联、智能候选、采用/移除、选择器入口 |
-| `src/pages/SettingsPage.tsx` | 首次配置/修改：选择产品 → 研发项目（特性）→ 交付项目（故事/任务）；自动建议、保存并同步 |
+| `src/pages/SettingsPage.tsx` | 首次配置/修改：选择产品 → 研发项目（特性）→ 交付项目（故事/任务）；自动建议、保存并同步；04 规划检查标准（每日工时、周工作日、接近满载/超载阈值、拆分预估提醒阈值） |
 | `src/components/AppShell.tsx` | 顶部导航（团队计划（预览）/ 追溯检查 / 交付关联 / 数据源）、用户与工作区信息、校验口径面板、移动端换行导航 |
-| `src/components/BranchCard.tsx` | 产品需求（含来源工单）/孤儿特性/待关联故事组卡 + 树形表格行；问题行整行红色/暖红着色、行内负责人一键问题筛选 |
+| `src/components/BranchCard.tsx` | 产品需求（含来源工单）/孤儿特性/待关联故事组卡 + 树形表格行；问题行整行红色/暖红着色、行内负责人一键问题筛选、Sprint 上下文标签、特性/故事拆分闭环行 |
 | `src/components/NodeInspector.tsx` | 右侧详情：产品需求来源工单、字段、问题解释与追溯关系 |
 | `src/components/LinkPicker.tsx` | 双列搜索选择特性与故事 |
 | `src/components/SidePanel.tsx` | 无障碍模态侧栏（Esc 关闭、焦点归还、背景滚动锁） |
@@ -229,7 +229,8 @@ links(
 设计选择：
 
 - **筛选在客户端完成**：周期数据已完整加载；筛选只裁剪已返回的树，不重复请求后端，交互即时。
-- **检查筛选替代 KPI**：工具栏中的四类检查筛选（时间/负责人/预估/追溯）只用于定位问题；界面不复述 PingCode 已有统计。
+- **检查筛选替代 KPI**：工具栏中的检查筛选（时间/负责人/预估/拆分闭环/追溯，Sprint 无拆分闭环）只用于定位问题；界面不复述 PingCode 已有统计。Sprint 负荷面板是排期检查，不是 PingCode KPI 的复述。
+- **规划口径分离**：季度按日期窗口纳入完整追溯链，检查基础问题与拆分闭环（直接子项预估汇总，不设产品目标工时）；Sprint 只纳入承诺项，检查任务窗口与成员负荷。设置以 `capacity_*` / `estimate_under_percent` 保存在 `WorkspaceSettings`（本地 JSON），默认 8h、5 天、90%、100%、95%。
 - **问题行整行着色 + 问题负责人快筛**：`PlanNode.issues` 中有 error 的行用强红底、仅 warning 的行用暖红底；有问题的根分组标题同样着色。`BoardPage` 从当前检查类别的受影响节点集合按负责人去重计数，生成“问题负责人”条；点击负责人条或问题行内的负责人按钮会设置负责人筛选并打开“只看问题项”，`predicate` 同时要求节点有 issue；`issues-only-toggle` 可单独关闭问题项限制。
 - **团队计划（任务1预览）**：`TeamPlanPage` 复用 `/api/board` 缓存响应，在客户端把工作项展平并按负责人分组。Plan 视图：季度按周分列，显示日期与季度相交的工作项（开始/截止日绘制条带）；默认在“当前季度 / 下一季度”中选择排期条更多的一个（真实 RND 为 2027 Q1，demo 为 2026 Q4）。Sprint 视图：只取 `sprint.id` 属于该窗口的工作项，按天分列；承诺但日期在窗口外的条目显式显示“日期不在窗口内”。成员聚焦、搜索、“只看问题项”和列出泳道状态为客户端状态，`?view=&period=&person=` 写入地址栏便于分享；不触发新的后端写操作。
 - **折叠状态独立于筛选**：筛选时自动展开匹配路径，清除筛选后恢复用户原来的展开/折叠状态（“展开全部/收起全部”会更新状态）。
@@ -238,12 +239,12 @@ links(
 
 ## 9. 测试策略
 
-- **纯函数测试**（`tests/test_planning.py`）：角色、包含关系、共享故事去重、周期纳入闭包、全部追溯缺口、Sprint 分组、演示快照。使用手工最小数据，避免依赖演示样例掩盖逻辑错误。
+- **纯函数测试**（`tests/test_planning.py`，14 个）：角色、包含关系、共享故事去重、周期纳入闭包、全部追溯缺口、Sprint 分组、演示快照，以及**季度拆分闭环/阈值**与 **Sprint 承诺范围/任务窗口/负荷标准**。使用手工最小数据，避免依赖演示样例掩盖逻辑错误。
 - **客户端测试**（`tests/test_pingcode_client.py`）：使用 `httpx.MockTransport` 验证 Bearer、路径前缀、分页、429、401/403、错误结构和网络异常，不需要真实令牌。
-- **API 测试**（`tests/test_api.py`）：会话、Cookie、CSRF、目录、设置校验、同步状态机、关联 CRUD、智能候选、搜索、CSV、退出；并用进程内 `FakePingCodeClient` 走通真实 PAT 登录→目录→设置→同步→关联全流程。
+- **API 测试**（`tests/test_api.py`，15 个）：会话、Cookie、CSRF、目录、设置校验（含规划标准往返与非法阈值 422）、同步状态机、关联 CRUD、智能候选、搜索、CSV、退出；并用进程内 `FakePingCodeClient` 走通真实 PAT 登录→目录→设置→同步→关联全流程。全套后端共 **50 passed**。
 - **浏览器验收**（`tests/run_e2e.mjs`）：独立端口启动真实后端 + `mock_pingcode.py`（返回小分页以实际走分页逻辑），使用 Edge/Chromium 对生产构建做真实交互；检查 console/page error、失败请求与外部请求并保存截图/JSON 报告。模拟上游包含 Ship 产品、工单、产品需求与原生关系端点。
-- **团队计划预览验证**：E2E 新增团队计划步骤（Plan/个人聚焦/Sprint）；真实缓存只读检查新增 `/team` 的 84 项时间轴、6 泳道、个人聚焦与 25 项 Sprint 检查，并生成 28/29/30 截图；不写真实 PingCode。
-- **真实环境验收**（`qa/seed_real_env.py`、`qa/configure_real_workspace.py`、`qa/run_real_ui_check.py`）：在用户授权的真实 PingCode 租户中，用 Ship 产品「Acme 客户服务云」承载工单→产品需求，用用户创建的 **Acme 研发平台**（RND）承载特性、**Acme 交付平台**（DLV）承载用户故事与任务；创建 6 人团队、11 条工单→需求关联、11 条需求→特性关联与 24 条本地交付关联，然后用 Edge 对真实看板、Sprint、详情、关联页、设置与 CSV 导出做只读核对。真实数据中故意保留 3 个错误与 3 个提醒，便于验证检查能力。
+- **浏览器与真实缓存验证（2026-12-27）**：E2E 15/15 覆盖季度拆分闭环、Sprint 承诺范围/成员负荷与标准设置保存后的容量变化；真实缓存检查覆盖季度交付闭环（Q1 检查计数 1/1/1/13/3）、Sprint 只含承诺项（3 组/30 树行/25 承诺/3 成员负荷）与团队计划（84 项）；截图 20–30 重新生成，不写真实 PingCode。
+- **真实环境验收**（`qa/seed_real_env.py`、`qa/configure_real_workspace.py`、`qa/run_real_ui_check.py`、`qa/real_cache_ui_check.py`）：在用户授权的真实 PingCode 租户中，用 Ship 产品「Acme 客户服务云」承载工单→产品需求，用用户创建的 **Acme 研发平台**（RND）承载特性、**Acme 交付平台**（DLV）承载用户故事与任务；创建 6 人团队、11 条工单→需求关联、11 条需求→特性关联与 24 条本地交付关联，然后用 Edge 对真实季度整体交付、Sprint 承诺排期/负荷、详情、关联页、设置与 CSV 导出做只读核对。真实数据故意保留基础问题与本次发现的拆分/排期问题，便于验证检查能力；最新轮使用真实缓存副本，因个人 PAT 会话已退出。
 - 自动化单元测试与 `tests/run_e2e.mjs` 不使用真实公司数据；演示数据全部为虚构。真实环境验收只使用用户授权的测试产品与项目；第一轮 scratch 项目已清空并标记“可删除”，详见 ACCEPTANCE。
 
 详细运行方式与最近结果见 [ACCEPTANCE.md](ACCEPTANCE.md)。

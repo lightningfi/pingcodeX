@@ -16,9 +16,9 @@
 | 真实环境只读验收 | `qa/real_cache_ui_check.py`（真实缓存副本；实时 PAT 会话已退出） | **通过**；Q4 / Q1 季度整体交付（拆分闭环与按特性/故事汇总）、Sprint 承诺排期与成员负荷（25 项承诺、3 条成员泳道）、产品需求详情 / 任务问题 / 关联 / 设置 / CSV / 问题行红色背景 / 问题负责人快筛 / 团队计划 Plan、个人聚焦、Sprint；无外部请求、无 console 错误 |
 | CSV 导出（演示） | 浏览器下载按钮 + 文件字节检查 | **通过**；UTF-8 BOM、列头含“来源工单”、样例行含来源工单/问题明细 |
 | CSV 导出（真实） | 浏览器下载并保存 `qa/real-board-q1.csv` | **通过**；含真实工单 `ACME-T1`、RND/DLV 编号、团队负责人与关联方式 |
-| 离线 Python 安装 | 最终发布 zip 解压至 `qa/.release-check`（175 个文件）→ `scripts/setup-offline.ps1` 全新 venv 离线安装 | **通过**；22 个运行时包从 `vendor/wheels-win` 安装，`pip check` 无损坏依赖 |
+| 离线 Python 安装 | 最终发布 zip 解压至 `qa/.release-check`（177 个文件）→ `scripts/setup-offline.ps1` 全新 venv 离线安装 | **通过**；22 个运行时包从 `vendor/wheels-win` 安装，`pip check` 无损坏依赖 |
 | 离线 npm 安装 | `npm ci --offline --cache ../vendor/npm-cache` | 依赖未变；上一轮已验证通过 |
-| 离线发布 zip | 最终 `traceboard-1.0.0-offline.zip` 解压 → 新 venv `setup-offline.ps1` → `run.ps1 -Port 8795` → Edge 演示登录 | **通过**；看板 6 个计划组、47 个树行、检查计数 8/4/2/6、6 张来源工单；打开产品需求抽屉；团队计划预览 49 个条目 / 8 条泳道；零 console 错误、零外部请求；见第 8 节 |
+| 离线发布 zip | 最终 `traceboard-1.0.0-offline.zip` 解压 → 新 venv `setup-offline.ps1` → `run.ps1 -Port 8795` → Edge 演示登录 | **通过**；看板 6 个计划组、47 个树行、检查计数 8/4/2/6/6（新增拆分闭环）、6 张来源工单；打开产品需求抽屉；团队计划预览 49 个条目 / 8 条泳道；Sprint 成员负荷 `80h / 人`；零 console 错误、零外部请求；见第 9.6 节 |
 
 机器可读报告：[qa/e2e-report.json](../qa/e2e-report.json)；真实看板导出：[qa/real-board-q1.csv](../qa/real-board-q1.csv)；演示导出样例：[qa/traceboard-export-sample.csv](../qa/traceboard-export-sample.csv)。
 
@@ -204,6 +204,64 @@ backend\.venv\Scripts\python.exe -X utf8 qa\configure_real_workspace.py
 
 - 最终发布包：`../traceboard-1.0.0-offline.zip`（及 `.sha256`），由 `scripts/build-release.ps1` 生成。
 - 最终发布包解压到 `qa/.release-check` 后，在新虚拟环境中执行 `scripts/setup-offline.ps1`：
-  - 175 个文件解压；22 个运行时依赖从 `vendor/wheels-win` 离线安装成功；`pip check` 输出 “No broken requirements found.”。
+  - 177 个文件解压；22 个运行时依赖从 `vendor/wheels-win` 离线安装成功；`pip check` 输出 “No broken requirements found.”。
 - 以 `scripts/run.ps1 -Port 8795` 启动；用 Edge 运行 `qa/release_smoke.mjs`：演示登录进入追溯检查页，6 个计划组 / 47 个树行 / 6 张来源工单徽标；检查计数 `8 / 4 / 2 / 6`；无 KPI 卡片；打开 `NOVA-101` 产品需求详情可见来源工单；点击「团队计划」进入 `/team`，49 个条目 / 48 条时间轴条 / 8 条泳道，存在错误行；零 console 错误、零外部请求。截图见 `qa/release-smoke.png` 与 `qa/release-smoke-team.png`。
-- 实测发布 zip 大小约 44.1 MB（44.08 MB）；SHA-256 记录在 `../traceboard-1.0.0-offline.zip.sha256`。
+- 实测发布 zip 大小约 44.5 MB；SHA-256 记录在 `../traceboard-1.0.0-offline.zip.sha256`。
+
+## 9. 2026-12-27 迭代验收：季度整体交付 + Sprint 排期/负荷
+
+### 9.1 本轮确认口径
+
+- 认证**继续使用个人令牌**；不引入团队服务凭据、不改变登录流程、“记住此设备”不在本轮。
+- 季度规划**不统计产品目标工时**：自动按特性汇总直属故事预估、按故事汇总直属任务预估；不新增产品层目标。
+- 规划标准**必须可配置**：每日可用工时、每周工作天数、接近满载/超载阈值、子项预估低于父项提醒阈值，均在「数据源与设置」中维护。
+- 多人开发前后依赖**本轮不实现**；PingCode 套餐无项目集/资源管理能力可依赖。
+- 仍为只读 PingCode 查询；团队计划仍是 `/team` 预览入口，默认首页未切换。
+
+### 9.2 后端规则与测试
+
+- `backend/tests/test_planning.py` 新增（14 个通过，其中本轮 +2）：
+  - `test_quarter_delivery_rollup_checks_and_threshold`：特性/故事直属子项汇总、超出/低于/无法核算状态、默认 95% 阈值与 90% 阈值变化。
+  - `test_sprint_commitment_scope_window_checks_and_capacity_standards`：Sprint 只含承诺项 + 上下文、非 Sprint 任务被裁剪、任务窗口规则、叶子任务负荷、8h/6h 日、5/6 天周、90/120/130% 阈值。
+- `backend/tests/test_api.py` 新增 `test_planning_standards_roundtrip_and_validation`（15 个通过，其中本轮 +1）：设置回填、保存、同步后 Sprint 容量 75h（7.5h × 10 天）、非法阈值 422。
+- `backend/tests/test_pingcode_client.py` 9 个、`test_security.py` 12 个保持通过。**合计 50 passed**。
+- `build_board` 季度新增 `delivery` 类别与每节点 `rollup`；Sprint 视图修剪为承诺项 + 祖先上下文，上下文节点 `context_only=true` 且不参与检查/负荷；新增 `sprint_load` 返回标准、工作日、容量、成员负荷与状态；`summary.issue_counts/affected_items` 新增 `delivery`。
+- 现行标准默认值：每日 8h、每周 5 个工作日（周一至周五）、接近满载 90%、超载 100%、子项低于父项提醒阈值 95%。规则：子项合计 > 父项=错误；缺预估=无法核算（不额外重复计问题）；低于阈值=提醒；Sprint 叶子任务完全在窗口外=错误，完成日晚于 Sprint 结束=提醒（提前开始不报）；只统计叶子任务，避免故事+任务重复计工时。工作日暂不含法定节假日和请假。
+
+### 9.3 前端与设置
+
+- 「追溯检查 → 季度规划」：标题/说明改为整体交付；检查栏新增「拆分闭环」；特性/故事行展示 `拆分闭环：故事合计 34h / 特性预估 36h · 94.4%` 及状态；保留整行红色/暖红、负责人快筛、筛选与详情抽屉。
+- 「追溯检查 → Sprint 规划」：只把归属 Sprint 的故事/任务算作承诺项；产品需求/特性显示「追溯上下文」；新增成员负荷面板（成员、任务/故事数、工时/容量、比例、正常/接近满载/超载/暂无叶子任务）；Sprint 无「拆分闭环」检查页签。
+- 「数据源与设置」新增 04「规划检查标准」区域（`data-testid=planning-standards-card`，输入 `capacity-hours-input` / `capacity-workdays-input` / `capacity-near-input` / `capacity-over-input` / `estimate-under-input`）；保存时前端和后端都校验范围及 `near <= over`；保存后重新同步即可生效，标准仅本地、不写 PingCode。
+- 后端目录接口对旧工作区自动补全新标准默认值；旧设置无需手工迁移。
+
+### 9.4 浏览器验收（当前有效）
+
+- `node tests/run_e2e.mjs`：**15 / 15 通过**、20 张截图、无外部请求 / console 错误 / 失败请求。新增/更新覆盖：
+  - 初始季度：检查计数 `时间冲突 8 / 负责人缺失 4 / 预估工时缺失 2 / 拆分闭环 6 / 追溯缺口 6`；`.rollup-line` ≥12，存在 over / incomplete 汇总；
+  - 团队计划预览：日期滚动下用区间断言，Plan 49 项左右、8 泳道；个人聚焦苏晴；Sprint 承诺视图；
+  - Sprint 规划：只显示承诺分支 + 追溯上下文；成员负荷面板显示 `8h = 80h / 人`；`check-delivery` 不存在；上下文标签存在；切换历史 Sprint 后仍显示负荷面板；回到季度后 6 组；
+  - 设置：默认标准 8 / 5 / 90 / 100 / 95；改为 7.5 / 85 / 110 / 90 保存同步后，Sprint 负荷面板显示 `7.5h = 75h / 人`；
+  - 真实 PAT（模拟上游）流程、CSV、本地交付关联、移动端 390px 与离线约束保持通过。
+- `backend/.venv/Scripts/python.exe -X utf8 qa/real_cache_ui_check.py`：**通过**（真实缓存副本、只读；不调用上游、不改实时 DB）。当前真实数据断言：
+  - 2026 Q4：3 组 / 44 个树行（47 唯一节点）/ 6 张来源工单；检查 `1 / 1 / 1 / 7 / 1`（时间/负责人/预估/拆分闭环/追溯）；`.rollup-line` ≥12；
+  - 2027 Q1：8 组 / 83 个树行（91 唯一节点）/ 11 张来源工单；检查 `1 / 1 / 1 / 13 / 3`；错误 8、提醒 11（含拆分超估 5、拆分不足 8）；问题负责人条：陈墨 5、苏晴 5、周予安 4、唐可 2、何川 1、未分配 1；点击苏晴后命中 5 项（2 错误 + 3 提醒）；
+  - 真实 Sprint：3 组 / 30 个树行（25 承诺项 + 8 追溯上下文）/ 25 个承诺项；检查 `时间冲突 12 / 负责人缺失 0 / 预估缺失 0 / 追溯缺口 0`，错误 3（DLV-26、DLV-46、DLV-58 完全在窗口外）与提醒 9（任务完成晚于 Sprint 结束）；成员负荷 `苏晴 78h/80h · 97.5% 接近满载`、`陈墨 54h/80h · 67.5% 正常`、`周予安 8h/80h · 10% 正常`；3 张负荷卡片；
+  - 团队计划真实 Q1：84 项、6 泳道、错误行 8、提醒行 10；苏晴泳道 40 项 / 5 问题；个人聚焦 40 项；Sprint 25 项 / 22 条时间轴条 / 3 个窗口外标记 / 3 条泳道；无外部请求、无 console 错误。
+  - 截图 20–30 已由本次真实缓存检查重新生成；其中 `21-real-board-q1.png`（季度整体交付）、`24-real-board-sprint.png`（Sprint 负荷与任务窗口）、`27-real-owner-filter.png`（苏晴 5 项问题筛选）为本轮关键证据。
+
+### 9.5 本轮未做 / 边界
+
+- 多人开发前后依赖：未建模、未读取、未校验（按确认先不实现）。
+- 团队服务凭据 / 企业应用令牌 / SSO / “记住此设备”：未实现；仍为个人 PAT 会话。
+- 默认首页与信息架构合并：未切换；`/team` 仍为预览入口，规划规则落在「追溯检查」的两视图。
+- 产品层目标工时/预算：不设置、不比较；只在特性↔故事、故事↔任务两层自动汇总。
+- Sprint 工作日按周一至周 N 计算，暂不含法定节假日/请假；Sprint 任务窗口只查任务，提前开始不报错，完成日晚于结束日为提醒，完全在窗口外为错误。
+- 交付标准只在本地 SQLite 保存，不写回 PingCode。
+
+### 9.6 本轮离线发布包
+
+- `scripts/build-release.ps1` 重新生成 `../traceboard-1.0.0-offline.zip`（约 44.5 MB）与 `.sha256`；解压文件数 **177**。
+- 全新解压到临时目录 → `scripts/setup-offline.ps1`：22 个运行时包从 `vendor/wheels-win` 离线安装成功；`pip check` 无损坏依赖。
+- `scripts/run.ps1 -Port 8795` 启动新构建；`qa/release_smoke.mjs` 通过：6 个计划组 / 47 个树行 / 检查计数 `8 / 4 / 2 / 6 / 6` / 6 张来源工单 / 团队计划预览存在；切 Sprint 规划显示成员负荷 `80h / 人`、无 `delivery` 页签；零 console 错误、零外部请求。截图 `qa/release-smoke.png`、`qa/release-smoke-team.png`、`qa/release-smoke-sprint.png` 随包。
+- 最终 SHA-256 以 `../traceboard-1.0.0-offline.zip.sha256` 为准。

@@ -45,9 +45,11 @@ try {
   assert.ok(await page.locator('[data-testid="issue-owner-bar"]').isVisible());
   assert.deepEqual(
     await page.locator(".check-count").allInnerTexts(),
-    ["8", "4", "2", "6"],
+    ["8", "4", "2", "6", "6"],
   );
+  assert.ok((await page.locator(".rollup-line").count()) >= 12);
   assert.ok((await page.locator(".topbar").innerText()).includes("追溯检查"));
+  assert.ok((await page.locator('[data-testid="check-delivery"]').count()) === 1);
   await page.locator('[data-testid="branch-demo-idea-101"] .plan-group-title').click();
   await page.waitForSelector('[data-testid="node-inspector"]');
   const inspector = await page.locator('[data-testid="node-inspector"]').innerText();
@@ -65,9 +67,22 @@ try {
   });
   assert.ok((await page.locator(".team-item.row-has-error").count()) >= 10);
   await page.screenshot({ path: path.join(ROOT, "qa", "release-smoke-team.png") });
+  await page.click('[data-testid="nav-board"]');
+  await page.waitForSelector(".plan-group");
+  await page.click('[data-testid="view-sprint"]');
+  await page.waitForSelector('[data-testid="sprint-load-panel"]');
+  await page.waitForFunction(() => {
+    return (
+      !document.querySelector(".board-skeleton") &&
+      Boolean(document.querySelector('[data-testid="period-select"]')?.value?.startsWith("sprint:")) &&
+      Boolean(document.querySelector('[data-testid="sprint-load-panel"]')?.textContent?.includes("80h / 人"))
+    );
+  });
+  assert.equal(await page.locator('[data-testid="check-delivery"]').count(), 0);
+  await page.screenshot({ path: path.join(ROOT, "qa", "release-smoke-sprint.png") });
   assert.deepEqual(errors, []);
   assert.deepEqual(external, []);
-  console.log("RELEASE_SMOKE_OK demo groups=6 rows=47 checkTabs=8/4/2/6 ticketChips=6 redRows+ownerBar=true teamTimeline=true");
+  console.log("RELEASE_SMOKE_OK demo groups=6 rows=47 checks=8/4/2/6/6 ticketChips=6 redRows+ownerBar=true teamTimeline=true sprintLoad=80h");
 } catch (error) {
   console.error("RELEASE_SMOKE_FAILED", error);
   process.exitCode = 1;

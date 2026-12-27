@@ -33,7 +33,7 @@
 | `POST /api/session/demo` | 否 | 重置并进入演示工作区 |
 | `DELETE /api/session` | 是 + CSRF | 退出并删除服务端会话 |
 | `GET /api/catalog?refresh=false` | 是 | 项目目录 + 各项目工作项类型 + 当前角色映射 |
-| `PUT /api/settings` | 是 + CSRF | 保存父子项目与工作项类型角色映射；清空同步标记 |
+| `PUT /api/settings` | 是 + CSRF | 保存父子项目、类型角色映射与规划检查标准；清空同步标记 |
 | `POST /api/sync` | 是 + CSRF | 同步配置涉及的全部项目工作项（真实或演示工作区） |
 | `GET /api/board?view=quarter|sprint&period=...` | 是 | 生成当前周期计划看板 |
 | `GET /api/board/export.csv?view=...&period=...` | 是 | 导出当前看板为 CSV（UTF-8 BOM） |
@@ -147,7 +147,12 @@
       "story_type_ids": ["type-id-story"],
       "task_type_ids": ["type-id-task"]
     }
-  ]
+  ],
+  "capacity_hours_per_day": 8,
+  "capacity_workdays_per_week": 5,
+  "capacity_near_percent": 90,
+  "capacity_over_percent": 100,
+  "estimate_under_percent": 95
 }
 ```
 
@@ -156,6 +161,7 @@
 - 必须提供 `product_id`（当前界面模式）或非空的 `requirement_type_ids`（旧模式兼容）；产品需求类型为空时使用 Ship 产品需求。类型列表去重；父子项目类型集合不能有交集；每个子项目故事/任务类型集合不能有交集。
 - 父项目不能同时出现在 `child_projects`；子项目不可重复；至少一个交付项目。
 - 所选产品必须存在于产品目录缓存；所有项目/类型 ID 必须存在于当前目录缓存；否则 `400 INVALID_SETTINGS`。
+- 规划标准默认 `8 / 5 / 90 / 100 / 95`；`capacity_hours_per_day` 1–24、`capacity_workdays_per_week` 1–7、`capacity_near_percent`/`capacity_over_percent` 1–200、`estimate_under_percent` 1–100，且 `near <= over`；否则 `422 VALIDATION_ERROR`。
 - Pydantic 结构错误返回 `422 VALIDATION_ERROR`。
 
 成功：`{ "settings": {...}, "workspace": { "has_settings": true, "synced_at": null, ... } }`。保存后需要调用 `POST /api/sync`。
@@ -202,7 +208,7 @@
 | --- | --- |
 | `scope` | `{kind, period_id, label, start, end, timezone, sprint_ids}`；没有可用 Sprint 时 `start/end/period_id` 为 `null`、label 为“尚未同步到迭代” |
 | `generated_at` / `synced_at` / `timezone` / `today` | 生成时间（UTC ISO）、缓存同步时间（epoch）、时区、规划当天 |
-| `requirements` | 根产品需求树数组（`PlanNode`），包含周期内命中的完整追溯链 |
+| `requirements` | 根产品需求树数组（`PlanNode`）；季度含周期命中的完整追溯链，Sprint 只含通向承诺项的上下文路径 |
 | `orphan_features` | 未关联产品需求的特性根树 |
 | `unlinked_stories` | 待关联特性的故事根树（自身子树与周期相交） |
 | `summary` | 机器可读去重汇总（见下；**界面不展示为 KPI**） |
@@ -210,6 +216,7 @@
 | `people` | `[{id, name, count}]`，按负责人计数（不包含未分配） |
 | `projects` | `[{id, name, identifier, role: parent|child, count}]` |
 | `periods` | `{quarters: [...], sprints: [...]}`，供周期选择器使用 |
+| `sprint_load` | 仅 `view=sprint` 时有值：`{standards, workdays, capacity_hours, item_count, task_count, estimated_task_count, missing_estimate_task_count, people[]}`；`people[]` 为 `{id,name,item_count,story_count,task_count,task_hours,missing_estimate_tasks,capacity_hours,ratio,ratio_percent,status}`，`status ∈ over|near|ok|no_tasks` |
 
 `PlanNode` 字段：
 
@@ -256,7 +263,9 @@
 - `source_kind`: `ship_idea`（产品管理的产品需求根）/ `workitem`（项目工作项）
 - `tickets`: 仅产品需求根有值，为关联的来源工单摘要（工单↔产品需求来自 PingCode 原生关联）
 - `link_kind`: `null`（根）/ `native`（PingCode 原生父子）/ `portfolio`（本地交付关联）/ `idea`（PingCode 原生产品需求→特性关联）
-- `in_cycle`: 该节点自身是否命中周期（日期相交或 Sprint 归属）；祖先/上下文节点可能为 `false` 但仍在树中
+- `in_cycle`: 季度=日期与窗口相交；Sprint=自身 `sprint.id` 属于窗口（承诺项）；祖先/上下文节点在 Sprint 中为 `false`
+- `context_only`: Sprint 视图中仅为追溯上下文（不属于承诺项）时为 `true`；这些节点不检查、不参与负荷
+- `rollup`: 季度中特性/故事节点为 `{child_role,child_count,estimated_child_count,missing_estimate_count,child_estimate_hours,parent_estimate_hours,delta_hours,ratio_percent,under_threshold_percent,status}`；Sprint 中为 `null`；`status ∈ ok|over|under|incomplete|unknown`
 - `estimate_hours`: 有效（>0 数字）时为数字；缺失/无效为 `null`
 - `estimate_applicable`: 产品需求为 `false`（不参与预估检查）；项目工作项为 `true`
 - `start` / `due`: 已按 `PLAN_TIMEZONE` 转成 `YYYY-MM-DD`；缺失为 `null`
@@ -268,8 +277,8 @@
 {
   "total_items": 50,
   "by_role": { "requirement": 4, "feature": 7, "story": 12, "task": 27, "other": 0 },
-  "issue_counts": { "schedule": 8, "assignee": 4, "estimate": 2, "traceability": 6, "error": 14, "warning": 6 },
-  "affected_items": { "schedule": 7, "assignee": 4, "estimate": 2, "traceability": 6 },
+  "issue_counts": { "schedule": 8, "assignee": 4, "estimate": 2, "traceability": 6, "delivery": 6, "error": 17, "warning": 9 },
+  "affected_items": { "schedule": 7, "assignee": 4, "estimate": 2, "traceability": 6, "delivery": 6 },
   "assignee": { "assigned": 46, "missing": 4, "rate": 0.92 },
   "estimate": { "registered": 44, "missing": 2, "invalid": 0, "rate": 0.9565, "total_hours": 278.0 },
   "schedule": { "checked": 50, "affected": 7, "rate": 0.86 },
@@ -305,6 +314,8 @@
   "message": "ORBIT-304「个人安全设置展示 SSO 绑定」完成于 2026-12-23，晚于关联特性 NOVA-201「接入 OIDC 企业身份源」 的完成日期 2026-12-21。"
 }
 ```
+
+`Issue.category` 现为 `schedule | assignee | estimate | traceability | delivery`：Sprint 任务窗口问题归入 `schedule`；季度拆分超估/低于阈值归入 `delivery`。拆分闭环的无法核算只体现在节点 `rollup.status`（`incomplete`/`unknown`），不额外重复生成 Issue。`summary.total_items` 在 Sprint 中为展示节点数（承诺项 + 追溯上下文），承诺项数量看 `sprint_load.item_count`。
 
 `SprintPeriod`（`periods.sprints[]`）：
 

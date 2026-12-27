@@ -43,9 +43,10 @@ Traceboard 不复刻一套工作项模型，而是读取 PingCode 的产品管�
 - 迭代来自工作项引用中的 `sprint`（`id / name / start / due / status`）。
 - 多个项目中的迭代按**起止自然日完全相同**聚合为一个 Sprint 窗口；窗口记录合并后的全部 `sprint_ids`。
 - 周期 ID 形如 `sprint:YYYY-MM-DD:YYYY-MM-DD`。
-- 一个节点“本周期内”的判定为：它归属的 `sprint.id` 属于该窗口的 `sprint_ids`，**或**它的日期区间与窗口相交。
 - 默认窗口选择顺序：今天落在起止内的 active 窗口 → 最早的 upcoming 窗口 → 最近的 closed 窗口；手动选择的窗口按相同规则计算。
-- 根产品需求纳入规则与季度相同：根自身或任一后代属于该 Sprint 窗口，即纳入完整追溯链。实际数据中，产品需求通过 `plan_at` 跨入 Sprint 窗口、或交付故事/任务归属 Sprint，都会使对应需求分支进入视图。
+- **只把工作项自身 `sprint.id` 属于该窗口 `sprint_ids` 的项视为 Sprint 承诺项**；仅日期相交不再算作 Sprint 承诺。
+- 树结构只保留通向承诺项的路径：产品需求、特性、非承诺故事等祖先可保留为**追溯上下文**（`context_only=true`、`in_cycle=false`），但不对它们执行问题检查、也不计入成员负荷。
+- 非承诺的兄弟分支被裁掉，不进入 Sprint 看板；季度视图的完整追溯链逻辑不变。
 - 若所选项目没有任何带完整起止日期的迭代引用，Sprint 视图显示空状态并提供返回季度视图的入口。
 
 ### 2.3 未纳入的独立特性与故事
@@ -54,6 +55,8 @@ Traceboard 不复刻一套工作项模型，而是读取 PingCode 的产品管�
 - **待关联特性的用户故事**：没有被任何合法特性关联的用户故事。仅当其自身子树与所选周期相交时，出现在“待关联特性的用户故事”区域；它的任务仍会展示和检查。
 
 ## 3. 硬检查（错误，红色）
+
+检查对象：季度视图为看板内全部节点；Sprint 视图仅为 Sprint 承诺项（`in_cycle=true`），保留的追溯上下文祖先不检查、不计数。新增的「拆分闭环」「Sprint 任务窗口」规则如下，基础规则保持。
 
 ### 3.1 时间合法性
 
@@ -99,6 +102,42 @@ Traceboard 不复刻一套工作项模型，而是读取 PingCode 的产品管�
 - 有效数值 `> 0` 视为“已登记”；单位沿用 PingCode `estimated_workload` 配置（通常为小时），Traceboard 不做换算。
 - 汇总接口中的预估合计为已登记有效数值直接相加，不做父子去重；界面不显示 KPI 或总工时统计。
 
+### 3.4 拆分闭环（仅季度规划）
+
+不设产品目标工时/预算；自动按层级汇总**直接子项**：
+
+- `feature` 的直属 `story` 预估合计 ↔ 特性预估；
+- `story` 的直属 `task` 预估合计 ↔ 故事预估。
+
+每个特性/故事节点返回 `rollup`：`child_role`（`story` / `task`）、`child_count`、`estimated_child_count`、`missing_estimate_count`、`child_estimate_hours`、`parent_estimate_hours`、`delta_hours`、`ratio_percent`、`under_threshold_percent`、`status`（`ok | over | under | incomplete | unknown`）。
+
+| 规则/状态 | 级别 | 触发条件 |
+| --- | --- | --- |
+| `CHILD_ESTIMATE_OVER` | 错误 | 父项预估有效、所有直属子项均已估，子项合计 > 父项预估 |
+| `CHILD_ESTIMATE_UNDER` | 提醒 | 子项合计 < 父项预估 × `estimate_under_percent`%（默认 95%），仍可能有漏拆/偏乐观 |
+| `status=incomplete` | 无法核算（不另增 issue；缺预估子项自身已有 `ESTIMATE_MISSING`） | 至少一个直属子项缺/无效预估 |
+| `status=unknown` | 无法核算 | 父项自身无有效预估 |
+| `status=ok` | — | 已估子项合计介于阈值与父项预估之间 |
+
+- 无任何直属子项的节点不生成 `rollup`；拆分完整性仍由「故事未拆解任务」「特性未关联故事」等追溯提醒负责。
+- 超出/低于问题挂在**父项节点**的 `issues`，`category=delivery`，因此负责人条与红色/暖红行跟随父项负责人。
+- 阈值在数据源设置中配置；超出始终按错误，低于才按阈值提醒。
+
+### 3.5 Sprint 任务窗口与成员负荷（仅 Sprint 规划）
+
+仅对 Sprint 承诺项中的**任务**检查窗口（故事日期不作窗口规则）：
+
+| 规则码 | 级别 | 触发条件 |
+| --- | --- | --- |
+| `SPRINT_TASK_OUTSIDE_WINDOW` | 错误 | 任务有效排期完全在 Sprint 窗口外（完成日 < Sprint 开始日 或 开始日 > Sprint 结束日） |
+| `SPRINT_TASK_DUE_AFTER_WINDOW` | 提醒 | 任务开始不晚于窗口，但完成日 > Sprint 结束日 |
+
+- 提前开始但完成不晚于结束：不报；缺日期/日期非法沿用基础规则。
+- **成员负荷**只汇总承诺项中的叶子任务（`role=task`）预估，故事预估不参与，避免重复计算；返回 `sprint_load`：标准、`workdays`、`capacity_hours`、`item_count`、`task_count`、`estimated_task_count`、`missing_estimate_task_count`、`people[]`。
+- 容量 = Sprint 窗口内的工作日数 × `capacity_hours_per_day`；工作日按周一至周 `capacity_workdays_per_week` 计（5=周一至周五，6=含周六，7=含周日）；不含法定节假日与请假。
+- 成员状态：`over`（工时比例 > `capacity_over_percent`%）、`near`（≥ `capacity_near_percent`%）、`ok`、`no_tasks`（有承诺但无叶子任务）。缺预估的任务只计入 `missing_estimate_tasks`，不进入工时分母。
+- 默认标准：每日 8h、每周 5 天、接近满载 90%、超载 100%、拆分低于父项提醒 95%。保存设置沿用现有流程（保存会清空同步标记，需重新同步后进入看板）；无需再次修改标准或重建缓存。
+
 ## 4. 追溯完整性（提醒，黄色）
 
 | 规则码 | 级别 | 触发条件 |
@@ -135,13 +174,13 @@ Traceboard 不复刻一套工作项模型，而是读取 PingCode 的产品管�
 ```
 
 - 节点级问题 ID：`规则码:节点ID`；边级问题 ID：`规则码:子项ID:父项ID`。
-- `category`：`schedule | assignee | estimate | traceability`。
-- 排序：错误先于提醒 → 类别顺序（时间 → 负责人 → 工时 → 追溯）→ 规则码 → 问题 ID。
+- `category`：`schedule | assignee | estimate | traceability | delivery`。`delivery` 只用于季度拆分闭环问题；Sprint 任务窗口问题归入 `schedule`。
+- 排序：错误先于提醒 → 类别顺序（时间 → 负责人 → 工时 → 追溯 → 拆分闭环）→ 规则码 → 问题 ID。
 
 `GET /api/board` 的 `summary` 仍为机器客户端提供去重汇总，便于脚本与旧版 API 使用：
 
 - `total_items` / `by_role`：纳入周期的去重节点数（含产品需求）与角色拆分。
-- `issue_counts`：问题实例数；`affected_items`：受影响去重节点数。
+- `issue_counts`：问题实例数（含 `delivery`）；`affected_items`：受影响去重节点数（含 `delivery`）。
 - `assignee` / `estimate` / `schedule` / `traceability`：负责人、预估、时间、追溯完整度等汇总；`estimate` 的分母只含项目工作项，不含产品需求。
 - **以上汇总数字不在计划检查界面展示为 KPI 卡片**；界面只保留检查筛选计数、问题标签与追溯表。
 
@@ -150,7 +189,7 @@ Traceboard 不复刻一套工作项模型，而是读取 PingCode 的产品管�
 演示工作区以 2026-12-26 为“今天”的样例快照：
 
 - 计划节点 50 个：4 条产品需求（Ship idea，`NOVA-101`…`NOVA-104`）、7 个特性、12 个故事、27 个任务；另有 8 张工单（6 张已转产品需求）与 12 条本地交付关联。
-- 14 个错误、6 个提醒。
+- 17 个错误、9 个提醒（在 14 个旧错误/6 个旧提醒基础上，新增 `CHILD_ESTIMATE_OVER` 3 个、`CHILD_ESTIMATE_UNDER` 3 个）。
 - 示例：
   - `CHILD_DUE_AFTER_PARENT`：`ATLAS-307 → NOVA-204`、`ORBIT-304 → NOVA-201`
   - `CHILD_START_BEFORE_PARENT`：`ATLAS-305 → NOVA-202`、`ATLAS-309 → NOVA-205`、`NOVA-204 → NOVA-102`（产品需求→特性边）
@@ -163,6 +202,7 @@ Traceboard 不复刻一套工作项模型，而是读取 PingCode 的产品管�
   - `FEATURE_NO_STORY`：`NOVA-203`、`NOVA-206`
   - `STORY_NO_TASK`：`ORBIT-304`
   - `STORY_UNLINKED`：`ORBIT-311`
+  - `CHILD_ESTIMATE_OVER`：3 个特性/故事拆分预估超出父项；`CHILD_ESTIMATE_UNDER`：3 个低于 95% 提醒阈值
   - 共享故事：`ATLAS-320` 同时服务 `NOVA-201` 与 `NOVA-202`；`ATLAS-312` 的描述包含编号 `NOVA-203`，因此产生一条智能候选。
   - 产品需求不参与预估检查（例如 `NOVA-101` 的 `estimate_applicable=false`）。
 - 演示工单：`NOVA-T101`/`NOVA-T102` → `NOVA-101`，`NOVA-T103`/`NOVA-T104` → `NOVA-102`，`NOVA-T105` → `NOVA-103`，`NOVA-T106` → `NOVA-104`；`NOVA-T107`、`NOVA-T108` 尚未转化。

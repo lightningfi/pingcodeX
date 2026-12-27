@@ -49,7 +49,7 @@ if (-not (Test-Path (Join-Path $root "vendor/npm-cache.tar.gz"))) {
 }
 
 New-Item -ItemType Directory -Force -Path (Join-Path $stage "qa") | Out-Null
-foreach ($file in @("e2e-report.json", "traceboard-export-sample.csv", "real_env_projects.json", "real_env_items.json", "real_team.json", "real-board-q1.csv", "release-smoke.png", "release-smoke-team.png", "release_smoke.mjs", "seed_real_env.py", "configure_real_workspace.py", "run_real_ui_check.py", "real_cache_ui_check.py", "real_ui_check.mjs")) {
+foreach ($file in @("e2e-report.json", "traceboard-export-sample.csv", "real_env_projects.json", "real_env_items.json", "real_team.json", "real-board-q1.csv", "release-smoke.png", "release-smoke-team.png", "release-smoke-sprint.png", "release_smoke.mjs", "seed_real_env.py", "configure_real_workspace.py", "run_real_ui_check.py", "real_cache_ui_check.py", "real_ui_check.mjs")) {
     $sourceFile = Join-Path $root "qa/$file"
     if (Test-Path $sourceFile) { Copy-Item -LiteralPath $sourceFile -Destination (Join-Path $stage "qa/$file") }
 }
