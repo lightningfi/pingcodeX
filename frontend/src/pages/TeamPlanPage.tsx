@@ -4,6 +4,7 @@ import {
   CalendarDays,
   CalendarRange,
   ChevronDown,
+  ChevronRight,
   CircleAlert,
   Clock3,
   Eye,
@@ -931,6 +932,154 @@ function teamNodeTooltip(node: PlanNode): string {
   return lines.join("\n");
 }
 
+function formatDaySpan(node: PlanNode): string {
+  const start = parseDay(node.start);
+  const due = parseDay(node.due);
+  if (start === null || due === null) return "";
+  return `${dayDiff(due, start) + 1} 天`;
+}
+
+function TeamBarDetail({
+  node,
+  parent,
+  depth,
+  memberColors,
+  onOpenNode,
+}: {
+  node: PlanNode;
+  parent: PlanNode | null;
+  depth: number;
+  memberColors: Map<string, string>;
+  onOpenNode: (node: PlanNode) => void;
+}) {
+  const owner = node.assignee;
+  const ownerColor = personalColor(owner?.id, memberColors);
+  const span = formatDaySpan(node);
+  const roleLabel = teamRoleLabel(node.role);
+  const flat = collectSubtree(node).slice(1);
+  const counts = {
+    feature: flat.filter((child) => child.role === "feature").length,
+    story: flat.filter((child) => child.role === "story").length,
+    task: flat.filter((child) => child.role === "task").length,
+  };
+  const childrenSummary = [
+    counts.feature > 0 ? `${counts.feature} 特性` : "",
+    counts.story > 0 ? `${counts.story} 故事` : "",
+    counts.task > 0 ? `${counts.task} 任务` : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  return (
+    <div
+      className={cn("team-bar-detail", depth >= 0 && `team-bar-detail-d${depth}`)}
+      data-testid={`team-detail-${node.key}`}
+    >
+      <dl className="team-bar-detail-grid">
+        <div>
+          <dt>类型</dt>
+          <dd>{roleLabel}</dd>
+        </div>
+        <div>
+          <dt>负责人</dt>
+          <dd>
+            {owner ? (
+              <span className="teamplan-owner">
+                <span
+                  className="avatar avatar-xs"
+                  style={{ background: ownerColor, color: "#fff" }}
+                >
+                  {initials(owner.name)}
+                </span>
+                {owner.name}
+              </span>
+            ) : (
+              <span className="missing-inline">未分配</span>
+            )}
+          </dd>
+        </div>
+        <div>
+          <dt>排期</dt>
+          <dd>
+            {formatRange(node.start, node.due)}
+            {span ? ` · ${span}` : ""}
+          </dd>
+        </div>
+        <div>
+          <dt>状态</dt>
+          <dd>{node.state?.name || "—"}</dd>
+        </div>
+        <div>
+          <dt>预估工时</dt>
+          <dd>{formatHours(node.estimate_hours)}</dd>
+        </div>
+        <div>
+          <dt>Sprint</dt>
+          <dd>{node.sprint?.name || "—"}</dd>
+        </div>
+        <div>
+          <dt>所属父项</dt>
+          <dd>{parent ? `${parent.key} ${parent.title}` : "追溯根节点"}</dd>
+        </div>
+        {childrenSummary ? (
+          <div>
+            <dt>子项</dt>
+            <dd>{childrenSummary}</dd>
+          </div>
+        ) : null}
+      </dl>
+      {node.issues.length > 0 ? (
+        <ul className="team-bar-detail-issues">
+          {node.issues.map((issue) => (
+            <li key={issue.id} className={cn("team-detail-issue", `is-${issue.severity}`)}>
+              <span className="team-detail-issue-tag">
+                {issue.severity === "error" ? "错误" : issue.severity === "warning" ? "提醒" : "提示"}
+              </span>
+              <strong>{issue.title}</strong>
+              <span className="team-detail-issue-msg">{issue.message}</span>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="team-detail-clean">当前节点没有错误或提醒。</p>
+      )}
+      <div className="team-bar-detail-actions">
+        <button type="button" className="btn btn-quiet btn-small" onClick={() => onOpenNode(node)}>
+          打开详情抽屉
+        </button>
+        {node.html_url ? (
+          <a
+            className="btn btn-quiet btn-small"
+            href={node.html_url}
+            target="_blank"
+            rel="noreferrer"
+          >
+            在 PingCode 打开
+          </a>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+function barGeometryForItem(
+  node: PlanNode,
+  windowStart: number | null,
+  windowEnd: number | null,
+): { left: number; width: number } | null {
+  const direct = geometryForRange(node.start, node.due, windowStart, windowEnd);
+  if (direct) return direct;
+  // 只有单边日期时画一个最小宽度的时间点，避免该条在时间轴上消失。
+  const single = node.start || node.due;
+  const point = parseDay(single);
+  if (point === null || windowStart === null || windowEnd === null) return null;
+  if (point < windowStart || point > windowEnd) return null;
+  const totalDays = dayDiff(windowEnd, windowStart) + 1;
+  return {
+    left: (dayDiff(point, windowStart) / totalDays) * 100,
+    width: Math.max((1 / totalDays) * 100, 0.35),
+  };
+}
+
 function TeamQuarterOverview({
   board,
   onOpenNode,
@@ -942,9 +1091,15 @@ function TeamQuarterOverview({
 }) {
   const [focusMember, setFocusMember] = useState<string | null>(null);
   const [hiddenMembers, setHiddenMembers] = useState<Set<string>>(new Set());
+  const [expandedRows, setExpandedRows] = useState<Set<string>>(new Set());
+  const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
   useEffect(() => {
     setFocusMember(null);
     setHiddenMembers(new Set());
+  }, [board.scope.period_id]);
+  useEffect(() => {
+    setExpandedRows(new Set());
+    setCollapsedGroups(new Set());
   }, [board.scope.period_id]);
 
   const quarterStart = parseDay(board.scope.start);
@@ -1050,71 +1205,78 @@ function TeamQuarterOverview({
       ? `已屏蔽：${hiddenNames.join("、")}`
       : "当前显示全部成员的工作项";
 
-  interface OverviewLane {
-    feature: PlanNode;
-    featureMatches: boolean;
-    labelsStoryCount: number;
-    labelsTaskCount: number;
-    stories: PlanNode[];
-    tasks: PlanNode[];
+  interface TeamBarRow {
+    node: PlanNode;
+    depth: number;
+    parent: PlanNode | null;
+    visible: boolean;
   }
-  interface OverviewRow {
+  interface TeamGroup {
     analysis: TeamRootAnalysis;
-    lanes: OverviewLane[];
+    rows: TeamBarRow[];
+    hiddenRows: number;
     featureCount: number;
     storyCount: number;
     taskCount: number;
     warningsCount: number;
     warningsTooltip: string;
   }
-  const overviewRows: OverviewRow[] = [];
+
+  const depthOf = (role: PlanNode["role"]): number => {
+    if (role === "feature") return 0;
+    if (role === "story") return 1;
+    if (role === "task") return 2;
+    return 3;
+  };
+
+  const toggleExpanded = (nodeId: string) => {
+    setExpandedRows((current) => {
+      const next = new Set(current);
+      if (next.has(nodeId)) next.delete(nodeId);
+      else next.add(nodeId);
+      return next;
+    });
+  };
+  const toggleGroup = (rootId: string) => {
+    setCollapsedGroups((current) => {
+      const next = new Set(current);
+      if (next.has(rootId)) next.delete(rootId);
+      else next.add(rootId);
+      return next;
+    });
+  };
+
+  const groups: TeamGroup[] = [];
   for (const analysis of eligible) {
-    const allNodes = collectSubtree(analysis.root);
-    const features = allNodes.filter((node) => node.role === "feature");
-    const allStories = allNodes.filter((node) => node.role === "story");
-    const allTasks = allNodes.filter((node) => node.role === "task");
-    const warningEntries = allNodes.flatMap((node) =>
+    const root = analysis.root;
+    const rows: TeamBarRow[] = [];
+    const walk = (node: PlanNode, parent: PlanNode) => {
+      if (node.role === "feature" || node.role === "story" || node.role === "task") {
+        rows.push({ node, depth: depthOf(node.role), parent, visible: memberVisible(node) });
+      }
+      for (const child of node.children) walk(child, node);
+    };
+    for (const child of root.children) walk(child, root);
+
+    const allNodes = collectSubtree(root);
+    const warnings = allNodes.flatMap((node) =>
       node.issues
         .filter((issue) => issue.severity === "warning")
-        .map((issue) => ({ node, issue })),
+        .map((issue) => `${node.key}｜${issue.title}：${issue.message}`),
     );
-    const lanes: OverviewLane[] = [];
-    for (const feature of features) {
-      const descendants = collectSubtree(feature).slice(1);
-      const stories = descendants.filter((node) => node.role === "story");
-      const tasks = descendants.filter((node) => node.role === "task");
-      const featureMatches = !filtersActive || memberVisible(feature);
-      const visibleStories = filtersActive ? stories.filter(memberVisible) : stories;
-      const visibleTasks = filtersActive ? tasks.filter(memberVisible) : tasks;
-      if (filtersActive && !featureMatches && visibleStories.length === 0 && visibleTasks.length === 0) {
-        continue;
-      }
-      lanes.push({
-        feature,
-        featureMatches,
-        labelsStoryCount: visibleStories.length,
-        labelsTaskCount: visibleTasks.length,
-        stories: visibleStories,
-        tasks: visibleTasks,
-      });
-    }
-    if (filtersActive && lanes.length === 0) continue;
-    overviewRows.push({
+    const shown = filtersActive ? rows.filter((row) => row.visible) : rows;
+    if (filtersActive && shown.length === 0) continue;
+    groups.push({
       analysis,
-      lanes,
-      featureCount: features.length,
-      storyCount: allStories.length,
-      taskCount: allTasks.length,
-      warningsCount: warningEntries.length,
-      warningsTooltip: warningEntries
-        .map(({ node, issue }) => `${node.key}｜${issue.title}：${issue.message}`)
-        .join("\n"),
+      rows: shown,
+      hiddenRows: rows.length - shown.length,
+      featureCount: allNodes.filter((node) => node.role === "feature").length,
+      storyCount: allNodes.filter((node) => node.role === "story").length,
+      taskCount: allNodes.filter((node) => node.role === "task").length,
+      warningsCount: warnings.length,
+      warningsTooltip: warnings.join("\n"),
     });
   }
-
-  const TRACK_TOP = 27;
-  const LANE_HEIGHT = 34;
-  const TRACK_BOTTOM = 7;
 
   return (
     <div data-testid="team-quarter-view" className="team-quarter-view">
@@ -1203,7 +1365,7 @@ function TeamQuarterOverview({
           <h2>所选季度没有满足展示条件的产品需求</h2>
           <p>需要先让该需求下所有特性、故事、任务都在所选季度内且没有错误。下方列出暂不展示的原因，可跳转到对应追溯检查继续调整。</p>
         </div>
-      ) : filtersActive && overviewRows.length === 0 ? (
+      ) : filtersActive && groups.length === 0 ? (
         <div className="state-card empty-state team-empty" data-testid="team-member-empty">
           <span className="state-icon"><Inbox size={26} aria-hidden="true" /></span>
           <h2>当前成员筛选下没有可展示的工作项</h2>
@@ -1214,17 +1376,17 @@ function TeamQuarterOverview({
         </div>
       ) : null}
 
-      {overviewRows.length > 0 ? (
+      {groups.length > 0 ? (
         <>
           <div className="team-timeline-scroll" data-testid="team-view-timeline">
-            <div className="team-timeline team-hierarchy">
-              <div className="timeline-head">
-                <div className="timeline-head-label">
-                  <span>产品需求排期总览</span>
-                  <small>
-                    {formatRange(board.scope.start, board.scope.end)} 季度 · 时间轴按展示需求实际跨度展开
-                  </small>
-                </div>
+            <div className="team-timeline team-hierarchy team-bars-timeline">
+              <div className="team-bars-caption">
+                <span>产品需求排期总览</span>
+                <small>
+                  {formatRange(board.scope.start, board.scope.end)} 季度 · 时间轴按展示需求实际跨度展开 · 每条只显示编号与名称，超出条宽自动省略
+                </small>
+              </div>
+              <div className="timeline-head team-bars-head">
                 <div
                   className="timeline-axis"
                   style={{ "--team-cols": Math.max(columns.length, 1) } as React.CSSProperties}
@@ -1233,206 +1395,232 @@ function TeamQuarterOverview({
                     <span key={column.key} title={column.title}>{column.label}</span>
                   ))}
                 </div>
+                <div className="team-bars-gutter" aria-hidden="true" />
               </div>
-              {overviewRows.map((row) => {
-                const { analysis, lanes, featureCount, storyCount, taskCount, warningsCount } = row;
+              {groups.map((group) => {
+                const { analysis, rows, featureCount, storyCount, taskCount, warningsCount } = group;
                 const root = analysis.root;
                 const owner = root.assignee;
                 const ownerColor = personalColor(owner?.id, memberColors);
+                const groupCollapsed = collapsedGroups.has(root.id);
+                const reqExpanded = expandedRows.has(root.id);
                 const bandGeometry = geometryForRange(
                   analysis.derivedStart,
                   analysis.derivedDue,
                   scheduleStart,
                   scheduleEnd,
                 );
-                const trackHeight = TRACK_TOP + lanes.length * LANE_HEIGHT + TRACK_BOTTOM;
-                const warningChipTitle =
-                  warningsCount > 0
-                    ? `${warningsCount} 个提醒：\n${row.warningsTooltip}`
-                    : "该需求当前没有提醒";
                 const bandTitle = [
                   `产品需求 ${root.key} ${root.title}`,
                   `负责人：${owner?.name || "未分配"}`,
                   `派生跨度：${formatRange(analysis.derivedStart, analysis.derivedDue)}（RND 特性最早开始 → 最晚完成）`,
-                  "展示门槛已满足：全部子项在季度内且零错误",
+                  `子项：${featureCount} 特性 · ${storyCount} 故事 · ${taskCount} 任务`,
                   warningsCount > 0
-                    ? `共有 ${warningsCount} 个提醒（不阻止展示）：\n${row.warningsTooltip}`
+                    ? `共有 ${warningsCount} 个提醒（不阻止展示）：\n${group.warningsTooltip}`
                     : "子项没有提醒",
-                  "点击打开产品需求详情",
+                  "点击条查看需求详情；点右侧箭头就地展开详细信息",
                 ].join("\n");
                 return (
-                  <article
+                  <section
                     key={root.id}
-                    className="team-overview-row"
+                    className={cn("team-req-group", groupCollapsed && "is-collapsed")}
                     data-testid={`team-overview-${root.key}`}
                     data-overview-requirement={root.key}
                   >
-                    <button
-                      type="button"
-                      className="team-overview-info"
-                      onClick={() => onOpenNode(root)}
-                      data-testid={`team-overview-info-${root.key}`}
-                    >
-                      <span className="team-overview-title-line">
-                        <span className="role-tag role-requirement">需求</span>
-                        <span className="work-key">{root.key}</span>
-                        <strong className="team-overview-title">{root.title}</strong>
-                      </span>
-                      <span className="team-overview-meta">
-                        {owner ? (
-                          <span className="teamplan-owner">
-                            <span
-                              className="avatar avatar-xs"
-                              style={{ background: ownerColor, color: "#fff" }}
-                            >
-                              {initials(owner.name)}
+                    <div className="team-bar-row team-bar-row-req">
+                      <div
+                        className="timeline-track team-bar-track"
+                        style={{ "--team-cols": Math.max(columns.length, 1) } as React.CSSProperties}
+                      >
+                        {bandGeometry ? (
+                          <button
+                            type="button"
+                            className="team-bar team-bar-requirement"
+                            style={{ left: `${bandGeometry.left}%`, width: `${bandGeometry.width}%` }}
+                            title={bandTitle}
+                            data-testid={`team-req-band-${root.key}`}
+                            onClick={() => onOpenNode(root)}
+                          >
+                            <span className="team-bar-text">
+                              <span className="team-bar-key">{root.key}</span>
+                              <span className="team-bar-name">{root.title}</span>
                             </span>
-                            {owner.name}
-                          </span>
-                        ) : (
-                          <span className="missing-inline">未分配</span>
-                        )}
-                        <span
-                          className="team-overview-derived"
-                          title="开始=所属 RND 特性最早开始日；完成=最晚完成日"
-                        >
-                          派生 {formatRange(analysis.derivedStart, analysis.derivedDue)}
-                        </span>
-                        <span>{featureCount} 特性 · {storyCount} 故事 · {taskCount} 任务</span>
-                        <span
-                          className={cn(
-                            "team-overview-warning-chip",
-                            warningsCount === 0 && "is-clean",
-                          )}
-                          title={warningChipTitle}
-                          data-testid={`team-warning-summary-${root.key}`}
-                        >
-                          {warningsCount > 0 ? (
-                            <>
-                              <Clock3 size={11} aria-hidden="true" />
-                              {warningsCount} 个提醒
-                            </>
-                          ) : (
-                            "无提醒"
-                          )}
-                        </span>
-                      </span>
-                    </button>
-                    <div
-                      className="timeline-track team-overview-track"
-                      style={{
-                        height: trackHeight,
-                        "--team-cols": Math.max(columns.length, 1),
-                      } as React.CSSProperties}
-                    >
-                      {bandGeometry ? (
-                        <button
-                          type="button"
-                          className="timeline-bar bar-requirement overview-req-band"
-                          style={{ left: `${bandGeometry.left}%`, width: `${bandGeometry.width}%` }}
-                          title={bandTitle}
-                          data-testid={`team-req-band-${root.key}`}
-                          onClick={() => onOpenNode(root)}
-                        >
-                          {bandGeometry.width >= 7 ? <span>{root.key}</span> : null}
-                        </button>
-                      ) : null}
-                      {lanes.map((lane, laneIndex) => {
-                        const laneTop = TRACK_TOP + laneIndex * LANE_HEIGHT;
-                        const featureGeometry = geometryForRange(
-                          lane.feature.start,
-                          lane.feature.due,
-                          scheduleStart,
-                          scheduleEnd,
-                        );
-                        const featureHasWarning = lane.feature.issues.some(
-                          (issue) => issue.severity === "warning",
-                        );
-                        return (
-                          <Fragment key={lane.feature.id}>
-                            {featureGeometry ? (
-                              <button
-                                type="button"
-                                className={cn(
-                                  "timeline-bar bar-feature overview-feature-bar",
-                                  featureHasWarning && "overview-has-warning",
-                                  !lane.featureMatches && "overview-context",
-                                )}
-                                style={{
-                                  left: `${featureGeometry.left}%`,
-                                  width: `${featureGeometry.width}%`,
-                                  top: laneTop,
-                                }}
-                                title={`${teamNodeTooltip(lane.feature)}\n含 ${lane.stories.length} 个可见故事、${lane.tasks.length} 个可见任务`}
-                                data-testid={`team-feature-${lane.feature.key}`}
-                                onClick={() => onOpenNode(lane.feature)}
-                              >
-                                {featureGeometry.width >= 6 ? <span>{lane.feature.key}</span> : null}
-                              </button>
-                            ) : null}
-                            {lane.stories.map((story) => {
-                              const left = startPercent(story.start);
-                              if (left === null) return null;
-                              const hasWarning = story.issues.some(
-                                (issue) => issue.severity === "warning",
-                              );
-                              return (
-                                <button
-                                  key={story.id}
-                                  type="button"
-                                  className={cn(
-                                    "overview-dot",
-                                    "overview-story-dot",
-                                    hasWarning && "overview-has-warning",
-                                  )}
-                                  style={{ left: `${left}%`, top: laneTop + 18 }}
-                                  title={teamNodeTooltip(story)}
-                                  aria-label={`用户故事 ${story.key} ${story.title}`}
-                                  data-testid={`team-story-${story.key}`}
-                                  onClick={() => onOpenNode(story)}
-                                />
-                              );
-                            })}
-                            {lane.tasks.map((task) => {
-                              const left = startPercent(task.start);
-                              if (left === null) return null;
-                              const hasWarning = task.issues.some(
-                                (issue) => issue.severity === "warning",
-                              );
-                              return (
-                                <button
-                                  key={task.id}
-                                  type="button"
-                                  className={cn(
-                                    "overview-dot",
-                                    "overview-task-dot",
-                                    hasWarning && "overview-has-warning",
-                                  )}
-                                  style={{
-                                    left: `${left}%`,
-                                    top: laneTop + 26,
-                                    background: personalColor(task.assignee?.id, memberColors),
-                                  }}
-                                  title={teamNodeTooltip(task)}
-                                  aria-label={`任务 ${task.key} ${task.title}`}
-                                  data-testid={`team-task-${task.key}`}
-                                  onClick={() => onOpenNode(task)}
-                                />
-                              );
-                            })}
-                          </Fragment>
-                        );
-                      })}
+                          </button>
+                        ) : null}
+                      </div>
+                      <button
+                        type="button"
+                        className={cn("team-bar-expand", groupCollapsed && "is-collapsed")}
+                        aria-expanded={!groupCollapsed}
+                        aria-label={`${groupCollapsed ? "展开" : "收起"}产品需求 ${root.key} 下的全部条目`}
+                        title={groupCollapsed ? "展开该需求下的全部条目" : "收起该需求下的全部条目"}
+                        data-testid={`team-group-toggle-${root.key}`}
+                        onClick={() => toggleGroup(root.id)}
+                      >
+                        <ChevronDown size={14} aria-hidden="true" />
+                      </button>
                     </div>
-                  </article>
+                    <div className="team-req-meta">
+                      {owner ? (
+                        <span className="teamplan-owner">
+                          <span
+                            className="avatar avatar-xs"
+                            style={{ background: ownerColor, color: "#fff" }}
+                          >
+                            {initials(owner.name)}
+                          </span>
+                          {owner.name}
+                        </span>
+                      ) : (
+                        <span className="missing-inline">未分配</span>
+                      )}
+                      <span
+                        className="team-overview-derived"
+                        title="开始=所属 RND 特性最早开始日；完成=最晚完成日"
+                      >
+                        派生 {formatRange(analysis.derivedStart, analysis.derivedDue)}
+                      </span>
+                      <span>{featureCount} 特性 · {storyCount} 故事 · {taskCount} 任务</span>
+                      <span
+                        className={cn("team-overview-warning-chip", warningsCount === 0 && "is-clean")}
+                        title={
+                          warningsCount > 0
+                            ? `${warningsCount} 个提醒：\n${group.warningsTooltip}`
+                            : "该需求当前没有提醒"
+                        }
+                        data-testid={`team-warning-summary-${root.key}`}
+                      >
+                        {warningsCount > 0 ? (
+                          <>
+                            <Clock3 size={11} aria-hidden="true" />
+                            {warningsCount} 个提醒
+                          </>
+                        ) : (
+                          "无提醒"
+                        )}
+                      </span>
+                      {group.hiddenRows > 0 ? (
+                        <span className="team-bars-hidden-note">
+                          成员筛选已隐藏 {group.hiddenRows} 行
+                        </span>
+                      ) : null}
+                    </div>
+                    {reqExpanded ? (
+                      <TeamBarDetail
+                        node={root}
+                        parent={null}
+                        depth={-1}
+                        memberColors={memberColors}
+                        onOpenNode={onOpenNode}
+                      />
+                    ) : null}
+                    {groupCollapsed ? null : (
+                      <>
+                        {rows.map((row) => {
+                          const node = row.node;
+                          const geometry = barGeometryForItem(node, scheduleStart, scheduleEnd);
+                          const hasWarning = node.issues.some(
+                            (issue) => issue.severity === "warning",
+                          );
+                          const rowExpanded = expandedRows.has(node.id);
+                          const roleTestId =
+                            node.role === "feature"
+                              ? "team-feature"
+                              : node.role === "story"
+                                ? "team-story"
+                                : "team-task";
+                          return (
+                            <Fragment key={node.id}>
+                              <div
+                                className={cn("team-bar-row", `team-bar-row-d${row.depth}`)}
+                                data-testid={`team-row-${node.key}`}
+                                data-bar-depth={row.depth}
+                              >
+                                <div
+                                  className="timeline-track team-bar-track"
+                                  style={
+                                    { "--team-cols": Math.max(columns.length, 1) } as React.CSSProperties
+                                  }
+                                >
+                                  {geometry ? (
+                                    <button
+                                      type="button"
+                                      className={cn(
+                                        "team-bar",
+                                        `team-bar-${node.role}`,
+                                        hasWarning && "has-warning",
+                                      )}
+                                      style={
+                                        {
+                                          left: `${geometry.left}%`,
+                                          width: `${geometry.width}%`,
+                                          "--bar-depth": row.depth,
+                                          ...(node.role === "task"
+                                            ? {
+                                                background: personalColor(
+                                                  node.assignee?.id,
+                                                  memberColors,
+                                                ),
+                                              }
+                                            : null),
+                                        } as React.CSSProperties
+                                      }
+                                      title={teamNodeTooltip(node)}
+                                      data-testid={`${roleTestId}-${node.key}`}
+                                      onClick={() => onOpenNode(node)}
+                                    >
+                                      <span className="team-bar-text">
+                                        <span className="team-bar-key">{node.key}</span>
+                                        <span className="team-bar-name">{node.title}</span>
+                                      </span>
+                                    </button>
+                                  ) : (
+                                    <span
+                                      className="team-bar-unscheduled"
+                                      title={teamNodeTooltip(node)}
+                                      data-testid={`${roleTestId}-${node.key}`}
+                                    >
+                                      <span className="team-bar-key">{node.key}</span>
+                                      <span className="team-bar-name">{node.title}</span>
+                                      <em>未排期</em>
+                                    </span>
+                                  )}
+                                </div>
+                                <button
+                                  type="button"
+                                  className={cn("team-bar-expand", rowExpanded && "is-open")}
+                                  aria-expanded={rowExpanded}
+                                  aria-label={`${rowExpanded ? "收起" : "展开"}${teamRoleLabel(node.role)} ${node.key} 的详细信息`}
+                                  title={rowExpanded ? "收起详细信息" : "展开详细信息"}
+                                  data-testid={`team-row-expand-${node.key}`}
+                                  onClick={() => toggleExpanded(node.id)}
+                                >
+                                  <ChevronDown size={13} aria-hidden="true" />
+                                </button>
+                              </div>
+                              {rowExpanded ? (
+                                <TeamBarDetail
+                                  node={node}
+                                  parent={row.parent}
+                                  depth={row.depth}
+                                  memberColors={memberColors}
+                                  onOpenNode={onOpenNode}
+                                />
+                              ) : null}
+                            </Fragment>
+                          );
+                        })}
+                      </>
+                    )}
+                  </section>
                 );
               })}
             </div>
           </div>
           <div className="team-footnote">
-            <span><CalendarDays size={14} aria-hidden="true" />条带按排期跨度；圆点按开始日；时间为自然日</span>
-            <span><Link2 size={14} aria-hidden="true" />需求跨度由 RND 特性派生；任务圆点使用个人色</span>
-            <span>悬停条/圆点查看负责人、日期与提醒详情；点击打开详情抽屉</span>
+            <span><CalendarDays size={14} aria-hidden="true" />每个特性 / 故事 / 任务各占一条，条长按排期跨度，时间为自然日</span>
+            <span><Link2 size={14} aria-hidden="true" />条内只显示编号与名称，超出条宽按省略号截断；任务条使用个人色</span>
+            <span>点右侧箭头就地展开负责人、排期、问题与追溯信息；点条打开详情抽屉</span>
           </div>
         </>
       ) : null}

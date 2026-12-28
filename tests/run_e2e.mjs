@@ -397,13 +397,13 @@ async function main() {
     assert.equal(await page.locator('[data-testid="team-plan-view-team"]').getAttribute("aria-pressed"), "true");
     assert.equal(await page.locator('[data-testid="team-gate-section"]').count(), 1);
     assert.equal(await page.locator(".team-gate-link").count(), await page.locator(".team-gate-card").count());
-    const demoTeamRows = await page.locator(".team-overview-row").count();
+    const demoTeamRows = await page.locator(".team-req-group").count();
     if (demoTeamRows === 0) {
       assert.ok(await page.locator('[data-testid="team-gate-empty"]').isVisible());
     } else {
-      assert.ok((await page.locator(".team-overview-row").count()) >= 1);
+      assert.ok((await page.locator(".team-req-group").count()) >= 1);
       assert.ok((await page.locator(".team-member-chip").count()) >= 1);
-      assert.ok((await page.locator(".overview-task-dot").count()) >= 1);
+      assert.ok((await page.locator(".team-bar-task").count()) >= 1);
     }
     await screenshot(page, "15-team-plan.png");
 

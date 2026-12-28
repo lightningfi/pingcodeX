@@ -368,17 +368,18 @@ try {
   await page.goto(`${BASE}/team?view=quarter&period=2027-Q1`, { waitUntil: "networkidle" });
   await page.waitForSelector('[data-testid="team-quarter-view"]');
   await waitFor(
-    async () => (await page.locator('[data-testid="team-view-timeline"] .team-overview-row').count()) === 2,
-    "real team overview 2 compact requirement rows",
+    async () => (await page.locator('[data-testid="team-view-timeline"] .team-req-group').count()) === 2,
+    "real team overview 2 requirement groups",
   );
   // Gate: ACME-2 and ACME-5 have all children in Q1 and zero errors; warnings remain.
-  assert.equal(await page.locator(".team-overview-row").count(), 2);
-  assert.equal(await page.locator(".overview-req-band").count(), 2);
-  assert.equal(await page.locator(".overview-feature-bar").count(), 4);
-  assert.equal(await page.locator(".overview-story-dot").count(), 8);
-  assert.equal(await page.locator(".overview-task-dot").count(), 16);
+  assert.equal(await page.locator(".team-req-group").count(), 2);
+  assert.equal(await page.locator(".team-bar-requirement").count(), 2);
+  // Every feature / story / task owns one horizontal bar row with key + title inside.
+  assert.equal(await page.locator(".team-bar-feature").count(), 4);
+  assert.equal(await page.locator(".team-bar-story").count(), 8);
+  assert.equal(await page.locator(".team-bar-task").count(), 16);
   // 3 feature warnings (RND-3, RND-4, RND-8) + 1 story warning (DLV-16).
-  assert.equal(await page.locator(".overview-has-warning").count(), 4);
+  assert.equal(await page.locator(".team-bar.has-warning").count(), 4);
   // The requirement span is derived from the earliest RND start and latest RND finish.
   const stsp2Row = await page.locator('[data-testid="team-overview-ACME-2"]').innerText();
   assert.ok(stsp2Row.includes("2027.02.01") && stsp2Row.includes("03.26"));
@@ -427,18 +428,18 @@ try {
   await page.screenshot({ path: path.join(SCREENSHOTS, "31-real-team-gate.png") });
   await page.evaluate(() => window.scrollTo(0, 0));
 
-  // Top member filter: focus one member → personal color bars only for their items;
-  // ancestors that remain only as tree context get no bar. Hide works too.
+  // Top member filter: focusing one member hides every bar row that belongs to
+  // someone else and reports how many rows are hidden.
   await page.locator(`[data-testid="team-member-focus-${STATE.team.suqing.id}"]`).click();
   await waitFor(
     async () =>
       (await page.locator('[data-testid="team-member-filter-status"]').innerText()).includes("仅看：苏晴") &&
-      (await page.locator(".overview-feature-bar.overview-context").count()) > 0 &&
-      (await page.locator(".overview-task-dot").count()) > 0 &&
-      (await page.locator(".overview-req-band").count()) === 2,
+      (await page.locator(".team-bars-hidden-note").count()) > 0 &&
+      (await page.locator(".team-bar-task").count()) > 0 &&
+      (await page.locator(".team-bar-requirement").count()) === 2,
     "real team view member focus",
   );
-  const focusedTaskTitles = await page.locator(".overview-task-dot").evaluateAll((nodes) =>
+  const focusedTaskTitles = await page.locator(".team-bar-task").evaluateAll((nodes) =>
     nodes.map((node) => node.getAttribute("title") || ""),
   );
   assert.ok(focusedTaskTitles.length < 16);
@@ -452,7 +453,7 @@ try {
   await waitFor(
     async () =>
       (await page.locator('[data-testid="team-member-filter-status"]').innerText()).includes("已屏蔽：陈墨") &&
-      (await page.locator(".overview-feature-bar.overview-context").count()) > 0,
+      (await page.locator(".team-bars-hidden-note").count()) > 0,
     "real team view member hide",
   );
   await page.locator('[data-testid="team-member-show-all"]').click();
@@ -463,7 +464,7 @@ try {
   // A personal-colored task bar exists (inline color) and the gate link opens the
   // exact ACME-1 requirement branch in trace-check.
   const taskBarColor = await page
-    .locator(".overview-task-dot")
+    .locator(".team-bar-task")
     .first()
     .evaluate((element) => getComputedStyle(element).backgroundColor);
   assert.ok(taskBarColor && taskBarColor !== "rgba(0, 0, 0, 0)");
@@ -485,7 +486,7 @@ try {
   await page.goBack({ waitUntil: "networkidle" });
   await page.waitForSelector('[data-testid="team-quarter-view"]');
   await waitFor(
-    async () => (await page.locator('[data-testid="team-view-timeline"] .team-overview-row').count()) === 2,
+    async () => (await page.locator('[data-testid="team-view-timeline"] .team-req-group').count()) === 2,
     "team view restored after trace jump",
   );
 
