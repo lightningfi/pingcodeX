@@ -156,6 +156,7 @@ export function BoardPage({ session, onSessionRefresh, onSessionExpired }: Board
   const { notify } = useToast();
   const view: ViewKind = searchParams.get("view") === "sprint" ? "sprint" : "quarter";
   const periodParam = searchParams.get("period");
+  const focusParam = searchParams.get("focus");
 
   const [board, setBoard] = useState<BoardResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -235,6 +236,29 @@ export function BoardPage({ session, onSessionRefresh, onSessionExpired }: Board
     !loading &&
     board?.scope.kind === view &&
     (!periodParam || board?.scope.period_id === periodParam);
+
+  // Gate links from the team plan open the exact requirement branch in the
+  // trace-check board. The board stays fully interactive; focus only scrolls
+  // and briefly highlights that branch.
+  useEffect(() => {
+    if (!ready || !focusParam) return;
+    const target = document.querySelector(
+      `[data-testid="branch-${CSS.escape(focusParam)}"]`,
+    ) as HTMLElement | null;
+    if (!target) return;
+    const scrollTimer = window.setTimeout(() => {
+      target.scrollIntoView({ behavior: "smooth", block: "center" });
+      target.classList.add("branch-focus-target");
+    }, 140);
+    const clearTimer = window.setTimeout(() => {
+      target.classList.remove("branch-focus-target");
+    }, 5000);
+    return () => {
+      window.clearTimeout(scrollTimer);
+      window.clearTimeout(clearTimer);
+      target.classList.remove("branch-focus-target");
+    };
+  }, [focusParam, ready]);
 
   const handleSwitchView = (nextView: ViewKind) => {
     if (nextView === view) return;

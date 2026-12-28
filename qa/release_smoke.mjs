@@ -57,6 +57,12 @@ try {
   await page.keyboard.press("Escape");
   await page.screenshot({ path: path.join(ROOT, "qa", "release-smoke.png") });
   await page.click('[data-testid="nav-team"]');
+  await page.waitForSelector('[data-testid="team-quarter-view"]');
+  await page.waitForFunction(() => document.querySelectorAll(".team-gate-card").length >= 1);
+  assert.equal(await page.locator('[data-testid="team-plan-view-team"]').getAttribute("aria-pressed"), "true");
+  assert.equal(await page.locator('[data-testid="team-gate-section"]').count(), 1);
+  await page.screenshot({ path: path.join(ROOT, "qa", "release-smoke-team.png") });
+  await page.click('[data-testid="team-plan-view-personal"]');
   await page.waitForSelector('[data-testid="team-page"] .team-timeline');
   await page.waitForFunction(() => {
     return (
@@ -66,7 +72,6 @@ try {
     );
   });
   assert.ok((await page.locator(".team-item.row-has-error").count()) >= 10);
-  await page.screenshot({ path: path.join(ROOT, "qa", "release-smoke-team.png") });
   await page.click('[data-testid="nav-board"]');
   await page.waitForSelector(".plan-group");
   await page.click('[data-testid="view-sprint"]');
@@ -82,7 +87,7 @@ try {
   await page.screenshot({ path: path.join(ROOT, "qa", "release-smoke-sprint.png") });
   assert.deepEqual(errors, []);
   assert.deepEqual(external, []);
-  console.log("RELEASE_SMOKE_OK demo groups=6 rows=47 checks=8/4/2/6/6 ticketChips=6 redRows+ownerBar=true teamTimeline=true sprintLoad=80h");
+  console.log("RELEASE_SMOKE_OK demo groups=6 rows=47 checks=8/4/2/6/6 ticketChips=6 redRows+ownerBar=true teamViewGate=true personalTimeline=true sprintLoad=80h");
 } catch (error) {
   console.error("RELEASE_SMOKE_FAILED", error);
   process.exitCode = 1;

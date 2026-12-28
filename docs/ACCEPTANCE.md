@@ -11,14 +11,14 @@
 | --- | --- | --- |
 | 后端测试 | `cd backend && .venv\Scripts\python.exe -m pytest -q` | **50 passed**（test_api 15、test_pingcode_client 9、test_planning 14、test_security 12） |
 | 前端类型检查 | `cd frontend && npm run typecheck` | **通过（0 诊断）** |
-| 前端生产构建 | `cd frontend && npm run build` | **通过**；Vite 5.4.21；JS 约 306 kB（gzip 约 94 kB），CSS 约 99 kB（gzip 约 18 kB） |
+| 前端生产构建 | `cd frontend && npm run build` | **通过**；Vite 5.4.21；JS 约 321 kB（gzip 约 99 kB），CSS 约 104 kB（gzip 约 19 kB） |
 | 浏览器验收 | `node tests/run_e2e.mjs` | **15 / 15 步骤通过**；截图 20 张；无外部请求 / console 错误 / 页面错误 / 失败请求 |
-| 真实环境只读验收 | `qa/real_cache_ui_check.py`（真实缓存副本；实时 PAT 会话已退出） | **通过**；Q4 / Q1 季度整体交付（拆分闭环与按特性/故事汇总）、Sprint 承诺排期与成员负荷（25 项承诺、3 条成员泳道）、产品需求详情 / 任务问题 / 关联 / 设置 / CSV / 问题行红色背景 / 问题负责人快筛 / 团队计划 Plan、个人聚焦、Sprint；无外部请求、无 console 错误 |
+| 真实环境只读验收 | `qa/real_cache_ui_check.py`（真实缓存副本；实时 PAT 会话已退出） | **通过**；Q4 / Q1 季度整体交付、Sprint 承诺排期与成员负荷、团队计划 Plan **紧凑需求排期总览**（2 需求行：2 需求条/4 特性条/8 故事点/16 任务点/4 提醒标记；4 条门槛原因；派生跨度；成员只看/屏蔽；悬停标题与点击详情；跳转定位）、个人视图、Sprint、产品需求详情 / 任务问题 / 关联 / 设置 / CSV / 问题行红色背景 / 问题负责人快筛；无外部请求、无 console 错误 |
 | CSV 导出（演示） | 浏览器下载按钮 + 文件字节检查 | **通过**；UTF-8 BOM、列头含“来源工单”、样例行含来源工单/问题明细 |
 | CSV 导出（真实） | 浏览器下载并保存 `qa/real-board-q1.csv` | **通过**；含真实工单 `ACME-T1`、RND/DLV 编号、团队负责人与关联方式 |
-| 离线 Python 安装 | 最终发布 zip 解压至 `qa/.release-check`（177 个文件）→ `scripts/setup-offline.ps1` 全新 venv 离线安装 | **通过**；22 个运行时包从 `vendor/wheels-win` 安装，`pip check` 无损坏依赖 |
+| 离线 Python 安装 | 最终发布 zip 解压至 `qa/.release-check`（179 个文件）→ `scripts/setup-offline.ps1` 全新 venv 离线安装 | **通过**；22 个运行时包从 `vendor/wheels-win` 安装，`pip check` 无损坏依赖 |
 | 离线 npm 安装 | `npm ci --offline --cache ../vendor/npm-cache` | 依赖未变；上一轮已验证通过 |
-| 离线发布 zip | 最终 `traceboard-1.0.0-offline.zip` 解压 → 新 venv `setup-offline.ps1` → `run.ps1 -Port 8795` → Edge 演示登录 | **通过**；看板 6 个计划组、47 个树行、检查计数 8/4/2/6/6（新增拆分闭环）、6 张来源工单；打开产品需求抽屉；团队计划预览 49 个条目 / 8 条泳道；Sprint 成员负荷 `80h / 人`；零 console 错误、零外部请求；见第 9.6 节 |
+| 离线发布 zip | 最终 `traceboard-1.0.0-offline.zip` 解压 → 新 venv `setup-offline.ps1` → `run.ps1 -Port 8795` → Edge 演示登录 | **通过**；看板 6 组 / 47 树行 / 检查 8/4/2/6/6 / 6 张来源工单 / 产品需求抽屉；团队计划默认团队视图显示门槛卡（`teamViewGate=true`）；切个人视图成员泳道存在（`personalTimeline=true`）；Sprint 成员负荷 `80h / 人`；零 console 错误、零外部请求；见第 10.4 节 |
 
 机器可读报告：[qa/e2e-report.json](../qa/e2e-report.json)；真实看板导出：[qa/real-board-q1.csv](../qa/real-board-q1.csv)；演示导出样例：[qa/traceboard-export-sample.csv](../qa/traceboard-export-sample.csv)。
 
@@ -265,3 +265,44 @@ backend\.venv\Scripts\python.exe -X utf8 qa\configure_real_workspace.py
 - 全新解压到临时目录 → `scripts/setup-offline.ps1`：22 个运行时包从 `vendor/wheels-win` 离线安装成功；`pip check` 无损坏依赖。
 - `scripts/run.ps1 -Port 8795` 启动新构建；`qa/release_smoke.mjs` 通过：6 个计划组 / 47 个树行 / 检查计数 `8 / 4 / 2 / 6 / 6` / 6 张来源工单 / 团队计划预览存在；切 Sprint 规划显示成员负荷 `80h / 人`、无 `delivery` 页签；零 console 错误、零外部请求。截图 `qa/release-smoke.png`、`qa/release-smoke-team.png`、`qa/release-smoke-sprint.png` 随包。
 - 最终 SHA-256 以 `../traceboard-1.0.0-offline.zip.sha256` 为准。
+
+## 10. 2026-12-27 深夜迭代：团队计划 Plan 团队视图（默认）+ 个人视图
+
+### 10.1 用户确认口径
+
+- 产品需求开始/完成时间：**开始 = 所属 RND 特性最早开始日；完成 = 最晚完成日**（用户确认“最晚开始”按最晚完成理解）。
+- 层级与默认展开：**紧凑需求排期总览**——每行一个产品需求，行内同时可见绿色需求派生跨度条、全部青色 RND 特性条（带编号）、每个用户故事开始日蓝点、每个任务开始日彩点（个人色）；父子排期默认全部直接可见，但不再把特性/故事/任务铺成逐行 Tree。
+- 颜色：产品需求绿色、特性青色、用户故事蓝色（沿用角色色）；添加**每人稳定个人色**作为头像、左侧色条、成员 chip 与任务条；提示仍用暖红行背景，不覆盖条色。
+- 顶部成员筛选：成员 chip 可“只看 TA”/“屏蔽/恢复 TA”，支持组合屏蔽与全部显示；筛选只隐藏不匹配成员的特性条/故事点/任务点（有可见后代的非匹配特性条淡化保留为上下文）；整条需求无可显示子项则不绘制；需求条与派生跨度不随筛选变化。
+- 展示门槛（用户在“零错误且全在季度内”选项中确认）：产品需求下**所有特性/故事/任务**都在所选季度内（`in_cycle=true`，日期与季度相交）且**零错误**才展示；**提醒保留并显示**，不阻止展示。不满足时展示原因，并可跳转对应追溯检查分支。
+- “现有团队计划作为个人视图”：Plan 下新增 `团队视图（默认）｜个人视图`；原成员泳道时间轴保留为个人视图；Sprint 仍为成员泳道。未关联产品需求的 RND 特性/待关联故事不进入团队视图（保留在追溯检查/个人视图）。
+
+### 10.2 实现与验证
+
+- 前端：`TeamPlanPage` 新增 `TeamQuarterOverview`（首版逐行 Tree 的 `TeamQuarterBoard` 已不再渲染）；`planMode` 默认 `team`，Plan 个人/Sprint 保留旧实现；成员色、展示门槛分析、派生跨度、门槛原因、成员只看/屏蔽状态均在前端由季度 `/api/board` 计算（**无后端规则/数据改动**）。`PlanNode` 现有字段足够，不新增 API 参数。时间轴覆盖展示需求的实际最早开始→最晚完成（真实 2027 Q1 从 2026-12-14 起），避免跨季度需求被裁掉。
+- `BoardPage` 支持 `focus=<需求id>`：加载完成后滚动到 `branch-<id>` 并临时添加 `.branch-focus-target` 高亮；门槛按钮跳到 `/board?view=quarter&period=<当前季度>&focus=<id>`。
+- `qa/real_ui_check.mjs` 新增真实缓存断言并通过：
+  - `/team?view=quarter&period=2027-Q1` 默认团队视图为 **2 个需求行**（不再是 30 行 Tree）：2 条需求条 / 4 条特性条 / 8 个故事点 / 16 个任务点 / 4 个提醒标记（特性 RND-3、RND-4、RND-8 和故事 DLV-16）；无错误节点；
+  - `ACME-2` 左信息显示 `派生 2027.02.01 – 03.26`、`ACME-5` 显示 `派生 2026.12.14 – 2027.02.26`；需求行提醒 chip 显示 2 个提醒，title 含具体“RND-3｜拆分预估低于父项”文案；特性 RND-3 与故事 DLV-16 的悬停 title 均含“拆分预估低于父项”；点击 RND-3 特性条打开 node-inspector 并显示该提醒；成员 chip 4 个（陈墨、何川、苏晴、周予安），无仅作为需求根负责人的林知夏 chip；
+  - 4 张紧凑门槛行：`ACME-1` 4 个错误摘要（拆分超估 ×2、未登记预估工时、子项晚于父项完成）+ 子项 `DLV-26` 季度外 + 另有 3 个提醒；`ACME-3` 1 个错误（未填写负责人）+ 1 个提醒；`ACME-4` 1 个拆分超估错误；`ACME-6` 2 个拆分超估错误；
+  - 只看苏晴 → 状态“仅看：苏晴”、出现 `.overview-feature-bar.overview-context`、任务圆点减少且全部 title 的负责人为苏晴、需求条仍 2 条；全部显示；屏蔽陈墨 → “已屏蔽：陈墨”并出现上下文特性条；重置；任务圆点使用内联个人色；
+  - 门槛链接点击到 `/board?view=quarter&period=2027-Q1&focus=<ACME-1 id>`，分支 `branch-<i1.id>` 获得 `branch-focus-target`；浏览器返回后团队视图恢复 2 个需求行；
+  - 切个人视图：84 项 / 6 泳道 / 错误行 8 / 提醒行 10 / 苏晴 40 项 5 问题；个人聚焦 40 项；Sprint 仍 25 项 / 22 条 / 3 个窗口外 / 3 泳道；无外部请求、无 console 错误。截图 `28-real-team-plan.png`（团队视图）、`31-real-team-gate.png`（门槛原因）、`32-real-team-trace-focus.png`（追溯定位）、`29-real-team-personal.png`（个人视图）、`30-real-team-sprint.png`（Sprint）。
+- `tests/run_e2e.mjs` 15/15 通过（20 张截图）：演示 Q4 团队视图无合格需求 → `team-gate-empty` 与 4 张门槛卡；切个人视图后原成员泳道断言（≥44 项/≥42 条/≥7 泳道）、苏晴 18 项（日期滚动口径）个人聚焦、Sprint 仍通过；`15-team-plan.png` 更新为团队视图门槛状态。
+- 后端 50 passed 不变；前端 `typecheck`、`build` 通过；无真实 PingCode 写入。
+
+### 10.3 说明与边界
+
+- 团队视图只在 `Plan`；`Sprint` 仍保留原成员泳道，依赖检查尚未实现。
+- 季度内判定沿用看板 `in_cycle`（日期与季度相交）；跨越季度首尾的合法排期仍算“在季度内”，完全不相交才算季度外（如 `DLV-26` 在 2027 Q1 为季度外）。
+- 派生跨度仅取 RND 特性日期；特性全部无日期则需求显示未排期；门槛仍会因缺日期错误而拦截（零错误）。
+- 团队视图不展示未关联产品需求的特性/待关联故事；它们仍在追溯检查与个人视图中可查。
+- 成员筛选不改门槛；不匹配成员的特性条/故事点/任务点隐藏，有可见后代的非匹配特性条淡化保留；需求条跨度始终基于全部 RND 特性。
+- 紧凑总览调整（用户反馈“太长”后）：原逐行 Tree 不再出现；每行需求同时铺开需求条、所有特性条、故事/任务开始点；条/点悬停看负责人、日期、具体问题文案，点击打开抽屉；时间轴按合格需求实际跨度展开。
+- “团队计划”仍是独立入口，默认首页未切换；认证未改。
+
+### 10.4 发布包与 live 服务（团队视图）
+
+- 重新构建 `../traceboard-1.0.0-offline.zip`（约 44.8 MB），解压文件数 **179**；SHA-256 见 `../traceboard-1.0.0-offline.zip.sha256`。
+- 全新解压 → `setup-offline.ps1`（22 个 wheel 离线安装）→ `run.ps1 -Port 8795` → `qa/release_smoke.mjs` 通过：`RELEASE_SMOKE_OK demo groups=6 rows=47 checks=8/4/2/6/6 ticketChips=6 redRows+ownerBar=true teamViewGate=true personalTimeline=true sprintLoad=80h`；无 console/外部请求错误。截图 `qa/release-smoke-team.png` 为团队视图门槛状态，`qa/release-smoke.png` / `qa/release-smoke-sprint.png` 保持。
+- team-view 只改前端静态产物；后端进程已重启/启动 live `18080`（读取新的 `frontend/dist`，原数据与数据库保留）；无新增 PingCode 写入。

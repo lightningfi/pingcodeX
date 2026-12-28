@@ -386,8 +386,29 @@ async function main() {
     };
   });
 
-  await step("团队计划预览：成员泳道时间轴、个人聚焦与 Sprint", async () => {
+  await step("团队计划：Plan 团队视图门禁 + 个人视图成员泳道 + Sprint", async () => {
     await page.click('[data-testid="nav-team"]');
+    await page.waitForSelector('[data-testid="team-quarter-view"]');
+    await waitUntil(
+      async () => (await page.locator(".team-gate-card").count()) >= 1,
+      "demo team view gate cards",
+      15000,
+    );
+    assert.equal(await page.locator('[data-testid="team-plan-view-team"]').getAttribute("aria-pressed"), "true");
+    assert.equal(await page.locator('[data-testid="team-gate-section"]').count(), 1);
+    assert.equal(await page.locator(".team-gate-link").count(), await page.locator(".team-gate-card").count());
+    const demoTeamRows = await page.locator(".team-overview-row").count();
+    if (demoTeamRows === 0) {
+      assert.ok(await page.locator('[data-testid="team-gate-empty"]').isVisible());
+    } else {
+      assert.ok((await page.locator(".team-overview-row").count()) >= 1);
+      assert.ok((await page.locator(".team-member-chip").count()) >= 1);
+      assert.ok((await page.locator(".overview-task-dot").count()) >= 1);
+    }
+    await screenshot(page, "15-team-plan.png");
+
+    // The existing member-lane timeline is now the explicit personal view.
+    await page.click('[data-testid="team-plan-view-personal"]');
     await page.waitForSelector('[data-testid="team-page"] .team-timeline');
     await waitUntil(
       async () => {
@@ -413,8 +434,6 @@ async function main() {
     }
     // The undated item is grouped in its own "未排期" lane rather than silently dropped.
     assert.ok((await page.locator(".timeline-lane.is-unscheduled").innerText()).includes("未排期"));
-    await screenshot(page, "15-team-plan.png");
-
     // Focus one member via the lane name: one lane, URL shareable, filter line explains it.
     await page.locator(".team-lane-name").filter({ hasText: "苏晴" }).first().click();
     await waitUntil(

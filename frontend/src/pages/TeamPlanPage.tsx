@@ -1,10 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
   CalendarDays,
   CalendarRange,
   ChevronDown,
   CircleAlert,
+  Clock3,
+  Eye,
+  EyeOff,
   FilterX,
   Inbox,
   Link2,
@@ -12,6 +15,7 @@ import {
   Repeat2,
   Rows3,
   Search,
+  UsersRound,
   UserRoundSearch,
   X,
 } from "lucide-react";
@@ -28,6 +32,7 @@ import type {
 import {
   avatarTone,
   cn,
+  formatHours,
   formatRange,
   formatSyncTime,
   initials,
@@ -231,6 +236,1283 @@ function writeUrl(view: ViewKind, period: string, person: string): void {
   window.history.replaceState(null, "", url);
 }
 
+// ---------------------------------------------------------------- team view --
+// A product requirement is shown in the team view only when every descendant
+// work item is inside the selected quarter and none of them has an error.
+// Warnings are allowed (and stay visible); the old "周期外" concept uses
+// in_cycle (date overlap), matching the quarter board.
+
+const MEMBER_COLOR_PALETTE = [
+  "#c46a2f",
+  "#8c5ea8",
+  "#b54e78",
+  "#2b7f86",
+  "#7b8a2a",
+  "#3f6fa3",
+  "#a65a42",
+  "#5f7f3f",
+  "#9a6c1f",
+  "#6b5db0",
+  "#2f8c6b",
+  "#8a6a5c",
+];
+const UNASSIGNED_MEMBER_COLOR = "#7d8580";
+
+function stableMemberHash(value: string): number {
+  let hash = 0;
+  for (let index = 0; index < value.length; index += 1) {
+    hash = (hash * 31 + value.charCodeAt(index)) >>> 0;
+  }
+  return hash;
+}
+
+function buildMemberColors(people: { id: string; name: string }[]): Map<string, string> {
+  const colors = new Map<string, string>();
+  const used = new Set<number>();
+  for (const person of [...people].sort((left, right) => left.id.localeCompare(right.id))) {
+    let colorIndex = stableMemberHash(person.id) % MEMBER_COLOR_PALETTE.length;
+    while (used.has(colorIndex)) colorIndex = (colorIndex + 1) % MEMBER_COLOR_PALETTE.length;
+    used.add(colorIndex);
+    colors.set(person.id, MEMBER_COLOR_PALETTE[colorIndex]);
+  }
+  return colors;
+}
+
+function personalColor(memberId: string | null | undefined, colors: Map<string, string>): string {
+  if (!memberId) return UNASSIGNED_MEMBER_COLOR;
+  return (
+    colors.get(memberId) ||
+    MEMBER_COLOR_PALETTE[stableMemberHash(memberId) % MEMBER_COLOR_PALETTE.length]
+  );
+}
+
+interface TeamRootAnalysis {
+  root: PlanNode;
+  eligible: boolean;
+  reasons: string[];
+  errorCount: number;
+  warningCount: number;
+  outsideCount: number;
+  featureCount: number;
+  derivedStart: string | null;
+  derivedDue: string | null;
+}
+
+interface TeamDisplayEntry {
+  node: PlanNode;
+  depth: number;
+  matches: boolean;
+  children: TeamDisplayEntry[];
+}
+
+function collectSubtree(node: PlanNode): PlanNode[] {
+  const nodes: PlanNode[] = [];
+  const visit = (current: PlanNode) => {
+    nodes.push(current);
+    for (const child of current.children) visit(child);
+  };
+  visit(node);
+  return nodes;
+}
+
+function summarizeErrorTitles(errors: Issue[]): string {
+  const counts = new Map<string, number>();
+  for (const issue of errors) counts.set(issue.title, (counts.get(issue.title) || 0) + 1);
+  const ordered = [...counts.entries()].sort(
+    (left, right) => right[1] - left[1] || left[0].localeCompare(right[0], "zh-CN"),
+  );
+  const parts = ordered
+    .slice(0, 3)
+    .map(([title, count]) => (count > 1 ? `${title} ×${count}` : title));
+  const extra = ordered.length > 3 ? ` 等 ${ordered.length} 类` : "";
+  return parts.join("、") + extra;
+}
+
+function analyzeTeamRoot(root: PlanNode): TeamRootAnalysis {
+  const allNodes = collectSubtree(root);
+  const descendants = allNodes.slice(1);
+  const features = allNodes.filter((node) => node.role === "feature");
+  const errors = descendants.flatMap((node) =>
+    node.issues.filter((issue) => issue.severity === "error"),
+  );
+  const warnings = descendants.flatMap((node) =>
+    node.issues.filter((issue) => issue.severity === "warning"),
+  );
+  const outside = descendants.filter((node) => !node.in_cycle);
+  const datedFeatures = features.filter(
+    (feature) =>
+      parseDay(feature.start) !== null && parseDay(feature.due) !== null,
+  );
+  const starts = datedFeatures
+    .map((feature) => feature.start)
+    .filter((value): value is string => Boolean(value))
+    .sort();
+  const dues = datedFeatures
+    .map((feature) => feature.due)
+    .filter((value): value is string => Boolean(value))
+    .sort();
+  const reasons: string[] = [];
+  if (features.length === 0) reasons.push("尚未关联任何 RND 特性");
+  if (errors.length > 0) {
+    reasons.push(`存在 ${errors.length} 个错误：${summarizeErrorTitles(errors)}`);
+  }
+  if (outside.length > 0) {
+    const keys = outside.slice(0, 3).map((node) => node.key).join("、");
+    reasons.push(
+      `${outside.length} 个子项不在所选季度：${keys}${outside.length > 3 ? " 等" : ""}`,
+    );
+  }
+  return {
+    root,
+    eligible: reasons.length === 0,
+    reasons,
+    errorCount: errors.length,
+    warningCount: warnings.length,
+    outsideCount: outside.length,
+    featureCount: features.length,
+    derivedStart: starts[0] || null,
+    derivedDue: dues[dues.length - 1] || null,
+  };
+}
+
+function geometryForRange(
+  startValue: string | null | undefined,
+  dueValue: string | null | undefined,
+  windowStart: number | null,
+  windowEnd: number | null,
+): { left: number; width: number } | null {
+  if (windowStart === null || windowEnd === null) return null;
+  const startMs = parseDay(startValue);
+  const dueMs = parseDay(dueValue);
+  if (startMs === null || dueMs === null) return null;
+  const totalDays = dayDiff(windowEnd, windowStart) + 1;
+  const visibleStart = Math.max(Math.min(startMs, dueMs), windowStart);
+  const visibleEnd = Math.min(Math.max(startMs, dueMs), windowEnd);
+  if (visibleStart > visibleEnd) return null;
+  return {
+    left: (dayDiff(visibleStart, windowStart) / totalDays) * 100,
+    width: ((dayDiff(visibleEnd, visibleStart) + 1) / totalDays) * 100,
+  };
+}
+
+function TeamQuarterBoard({
+  board,
+  onOpenNode,
+  onJumpToTrace,
+}: {
+  board: BoardResponse;
+  onOpenNode: (node: PlanNode) => void;
+  onJumpToTrace: (rootId: string) => void;
+}) {
+  const [focusMember, setFocusMember] = useState<string | null>(null);
+  const [hiddenMembers, setHiddenMembers] = useState<Set<string>>(new Set());
+  useEffect(() => {
+    setFocusMember(null);
+    setHiddenMembers(new Set());
+  }, [board.scope.period_id]);
+
+  const windowStart = parseDay(board.scope.start);
+  const windowEnd = parseDay(board.scope.end);
+  const columns = useMemo(
+    () =>
+      windowStart === null || windowEnd === null
+        ? []
+        : buildColumns("quarter", windowStart, windowEnd),
+    [windowEnd, windowStart],
+  );
+  const memberColors = useMemo(() => buildMemberColors(board.people), [board.people]);
+  const analyses = useMemo(
+    () =>
+      board.requirements
+        .map(analyzeTeamRoot)
+        .sort((left, right) =>
+          (left.derivedStart || "9999").localeCompare(right.derivedStart || "9999") ||
+          left.root.key.localeCompare(right.root.key, "zh-CN"),
+        ),
+    [board.requirements],
+  );
+  const eligible = analyses.filter((analysis) => analysis.eligible);
+  const hidden = analyses.filter((analysis) => !analysis.eligible);
+  const analysisByRoot = useMemo(
+    () => new Map(analyses.map((analysis) => [analysis.root.id, analysis])),
+    [analyses],
+  );
+
+  const memberMap = useMemo(() => {
+    const members = new Map<string, string>();
+    let hasUnassigned = false;
+    for (const analysis of eligible) {
+      for (const node of collectSubtree(analysis.root)) {
+        if (node.role === "requirement") continue;
+        if (node.assignee) members.set(node.assignee.id, node.assignee.name);
+        else hasUnassigned = true;
+      }
+    }
+    const ordered = [...members.entries()].sort((left, right) =>
+      left[1].localeCompare(right[1], "zh-CN"),
+    );
+    return { ordered, hasUnassigned };
+  }, [eligible]);
+
+  const filtersActive = focusMember !== null || hiddenMembers.size > 0;
+  const memberVisible = (node: PlanNode): boolean => {
+    const memberId = node.assignee?.id || "unassigned";
+    if (focusMember !== null) return memberId === focusMember;
+    return !hiddenMembers.has(memberId);
+  };
+  const toggleFocus = (memberId: string) => {
+    setFocusMember((current) => (current === memberId ? null : memberId));
+    setHiddenMembers((current) => {
+      if (!current.has(memberId)) return current;
+      const next = new Set(current);
+      next.delete(memberId);
+      return next;
+    });
+  };
+  const toggleHidden = (memberId: string) => {
+    setHiddenMembers((current) => {
+      const next = new Set(current);
+      if (next.has(memberId)) next.delete(memberId);
+      else next.add(memberId);
+      return next;
+    });
+    setFocusMember((current) => (current === memberId ? null : current));
+  };
+  const showAllMembers = () => {
+    setFocusMember(null);
+    setHiddenMembers(new Set());
+  };
+
+  const filterEntry = (
+    node: PlanNode,
+    depth: number,
+    isRequirementRoot: boolean,
+  ): TeamDisplayEntry | null => {
+    const matches = isRequirementRoot ? true : memberVisible(node);
+    const children: TeamDisplayEntry[] = [];
+    for (const child of node.children) {
+      const filtered = filterEntry(child, depth + 1, false);
+      if (filtered) children.push(filtered);
+    }
+    if (!isRequirementRoot && !matches && children.length === 0) return null;
+    return { node, depth, matches, children };
+  };
+  const flattenEntries = (entry: TeamDisplayEntry, target: TeamDisplayEntry[]) => {
+    target.push(entry);
+    for (const child of entry.children) flattenEntries(child, target);
+  };
+
+  const visibleGroups: { analysis: TeamRootAnalysis; entry: TeamDisplayEntry }[] = [];
+  for (const analysis of eligible) {
+    const entry = filterEntry(analysis.root, 0, true);
+    if (entry && (!filtersActive || entry.children.length > 0)) {
+      visibleGroups.push({ analysis, entry });
+    }
+  }
+  const visibleRows: TeamDisplayEntry[] = [];
+  for (const group of visibleGroups) flattenEntries(group.entry, visibleRows);
+
+  const focusName =
+    focusMember === null
+      ? ""
+      : focusMember === "unassigned"
+        ? "未分配"
+        : memberMap.ordered.find(([id]) => id === focusMember)?.[1] || "所选成员";
+  const hiddenNames = [...hiddenMembers].map((id) =>
+    id === "unassigned"
+      ? "未分配"
+      : memberMap.ordered.find(([memberId]) => memberId === id)?.[1] || id,
+  );
+  const filterSummary = focusMember
+    ? `仅看：${focusName}`
+    : hiddenMembers.size > 0
+      ? `已屏蔽：${hiddenNames.join("、")}`
+      : "当前显示全部成员的工作项";
+
+  const membersForChips: { id: string; name: string }[] = memberMap.ordered.map(([id, name]) => ({
+    id,
+    name,
+  }));
+  if (memberMap.hasUnassigned) membersForChips.push({ id: "unassigned", name: "未分配" });
+
+  const renderRow = (entry: TeamDisplayEntry) => {
+    const { node, depth, matches } = entry;
+    const isRequirement = node.role === "requirement";
+    const owner = node.assignee;
+    const ownerColor = personalColor(owner?.id, memberColors);
+    const warningIssues = node.issues.filter((issue) => issue.severity === "warning");
+    const errorIssues = node.issues.filter((issue) => issue.severity === "error");
+    const allIssues = [...errorIssues, ...warningIssues];
+    const visibleIssues = allIssues.slice(0, 2);
+    const extraIssues = allIssues.length - visibleIssues.length;
+    const rootAnalysis = analysisByRoot.get(node.id);
+    const displayStart = isRequirement ? rootAnalysis?.derivedStart : node.start;
+    const displayDue = isRequirement ? rootAnalysis?.derivedDue : node.due;
+    const geometry = matches
+      ? geometryForRange(displayStart, displayDue, windowStart, windowEnd)
+      : null;
+    const showBarLabel = geometry !== null && geometry.width >= 7;
+    const barClass = isRequirement
+      ? "bar-requirement"
+      : node.role === "feature"
+        ? "bar-feature"
+        : node.role === "story"
+          ? "bar-story"
+          : "bar-personal";
+    const isContext = !matches;
+    const primaryError = errorIssues.length > 0;
+    const rollup = node.rollup || null;
+    let rollupStatus = "";
+    if (rollup) {
+      rollupStatus =
+        rollup.status === "over"
+          ? rollup.delta_hours !== null
+            ? `超出 ${formatHours(rollup.delta_hours)}h`
+            : "超出父项"
+          : rollup.status === "under"
+            ? "低于阈值提醒"
+            : rollup.status === "ok"
+              ? "已闭环"
+              : "无法核算";
+    }
+    return (
+      <div
+        key={`${node.role}-${node.id}-${depth}-${node.key}`}
+        className={cn(
+          "timeline-row",
+          "teamplan-row",
+          `teamentry-${node.role}`,
+          depth === 0 && "teamentry-root",
+          primaryError && "row-has-error",
+          !primaryError && warningIssues.length > 0 && "row-has-warning",
+          isContext && "team-filter-context",
+        )}
+        data-testid={`team-row-${node.key}`}
+        data-role={node.role}
+        data-depth={depth}
+        role="button"
+        tabIndex={0}
+        title={`${node.key} ${node.title}${allIssues.length ? ` · ${issueSummary(allIssues)}` : ""}`}
+        onClick={() => onOpenNode(node)}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            onOpenNode(node);
+          }
+        }}
+      >
+        <div
+          className="timeline-info teamplan-info"
+          style={{ paddingLeft: 14 + depth * 18 }}
+        >
+          <span className="teamplan-stripe" style={{ background: ownerColor }} aria-hidden="true" />
+          <span className={`role-tag role-${node.role}`}>{ROLE_SHORT[node.role]}</span>
+          <div className="team-item-copy">
+            <div className="team-item-title-line">
+              <span className="work-key">{node.key}</span>
+              <span className="team-item-title">{node.title}</span>
+            </div>
+            <div className="team-item-meta">
+              {owner ? (
+                <span className="teamplan-owner">
+                  <span className="avatar avatar-xs" style={{ background: ownerColor, color: "#fff" }}>
+                    {initials(owner.name)}
+                  </span>
+                  {owner.name}
+                </span>
+              ) : (
+                <span className="missing-inline">
+                  <UserRoundSearch size={12} aria-hidden="true" />
+                  未分配
+                </span>
+              )}
+              <span>{formatRange(displayStart, displayDue)}</span>
+              {isRequirement ? (
+                <span
+                  className="teamplan-derived"
+                  title="团队视图中产品需求的开始时间取所属 RND 特性最早开始日，完成时间取最晚完成日"
+                >
+                  派生：RND 最早开始 → 最晚完成
+                </span>
+              ) : null}
+              {visibleIssues.map((issue) => (
+                <span
+                  key={issue.id}
+                  className={cn(
+                    "issue-chip",
+                    "is-compact",
+                    `issue-${issue.severity}`,
+                    `category-${issue.category}`,
+                  )}
+                  title={issue.message}
+                >
+                  {issue.severity === "error" ? (
+                    <CircleAlert size={12} aria-hidden="true" />
+                  ) : (
+                    <Clock3 size={12} aria-hidden="true" />
+                  )}
+                  <span>{issue.title}</span>
+                </span>
+              ))}
+              {extraIssues > 0 ? <span className="more-issues">+{extraIssues}</span> : null}
+            </div>
+            {rollup ? (
+              <div
+                className={cn("rollup-line", `rollup-${rollup.status}`)}
+                data-testid={`team-rollup-${node.key}`}
+              >
+                <span>
+                  拆分闭环：{rollup.child_role === "story" ? "故事" : "任务"}合计{" "}
+                  {formatHours(rollup.child_estimate_hours)}h /{" "}
+                  {node.role === "feature" ? "特性" : "故事"}预估{" "}
+                  {rollup.parent_estimate_hours === null
+                    ? "—"
+                    : `${formatHours(rollup.parent_estimate_hours)}h`}
+                  {rollup.missing_estimate_count > 0
+                    ? ` · ${rollup.missing_estimate_count} 项未估`
+                    : ""}
+                </span>
+                <strong>{rollupStatus}</strong>
+              </div>
+            ) : null}
+          </div>
+        </div>
+        <div
+          className="timeline-track"
+          style={{ "--team-cols": Math.max(columns.length, 1) } as React.CSSProperties}
+        >
+          {geometry ? (
+            <span
+              className={cn("timeline-bar", barClass)}
+              data-testid={`teamplan-bar-${node.key}`}
+              style={
+                barClass === "bar-personal"
+                  ? { left: `${geometry.left}%`, width: `${geometry.width}%`, background: ownerColor }
+                  : { left: `${geometry.left}%`, width: `${geometry.width}%` }
+              }
+            >
+              {showBarLabel ? <span>{node.key}</span> : null}
+            </span>
+          ) : isContext ? (
+            <span className="team-context-marker">成员筛选上下文 · 不显示此条</span>
+          ) : (
+            <span className="timeline-offrange">未排期</span>
+          )}
+        </div>
+      </div>
+    );
+  };
+
+  return (
+    <div data-testid="team-quarter-view" className="team-quarter-view">
+      {eligible.length > 0 ? (
+        <div className="team-members-panel card" data-testid="team-member-bar">
+          <div className="team-members-head">
+            <span className="team-members-title">
+              <UsersRound size={15} aria-hidden="true" />
+              团队成员
+            </span>
+            <span className="team-members-hint">
+              点姓名只看 TA；点眼睛屏蔽/恢复。筛选只影响工作项条，父级保留为追溯上下文。
+            </span>
+            <span className="team-members-status" data-testid="team-member-filter-status">{filterSummary}</span>
+          </div>
+          <div className="team-member-chips" role="group" aria-label="按团队成员筛选团队视图">
+            <button
+              type="button"
+              className={cn("team-member-all", !filtersActive && "is-active")}
+              aria-pressed={!filtersActive}
+              data-testid="team-member-show-all"
+              onClick={showAllMembers}
+            >
+              全部显示
+            </button>
+            {membersForChips.map((member) => {
+              const color = personalColor(member.id === "unassigned" ? null : member.id, memberColors);
+              const hidden = hiddenMembers.has(member.id);
+              const focused = focusMember === member.id;
+              return (
+                <span
+                  key={member.id}
+                  className={cn("team-member-chip", focused && "is-focused", hidden && "is-hidden")}
+                  style={{ "--member-color": color } as React.CSSProperties}
+                >
+                  <button
+                    type="button"
+                    className="team-member-focus-btn"
+                    aria-pressed={focused}
+                    data-testid={`team-member-focus-${member.id}`}
+                    title={focused ? `取消只看 ${member.name}` : `只看 ${member.name} 的工作项`}
+                    onClick={() => toggleFocus(member.id)}
+                  >
+                    <span className="member-color-dot" style={{ background: color }} aria-hidden="true" />
+                    {member.name}
+                  </button>
+                  <button
+                    type="button"
+                    className="team-member-eye"
+                    aria-pressed={hidden}
+                    aria-label={hidden ? `恢复显示 ${member.name} 的工作项` : `屏蔽 ${member.name} 的工作项`}
+                    data-testid={`team-member-hide-${member.id}`}
+                    title={hidden ? `恢复显示 ${member.name}` : `屏蔽 ${member.name}`}
+                    onClick={() => toggleHidden(member.id)}
+                  >
+                    {hidden ? <EyeOff size={14} aria-hidden="true" /> : <Eye size={14} aria-hidden="true" />}
+                  </button>
+                </span>
+              );
+            })}
+          </div>
+        </div>
+      ) : null}
+
+      <div className="team-section-heading team-quarter-heading">
+        <div>
+          <h2>团队视图 · 季度交付计划</h2>
+          <p>
+            展示前提：该产品需求下所有特性、故事、任务都在所选季度内，且没有错误；提醒不阻止展示。
+            产品需求的跨度按所属 RND 特性最早开始 → 最晚完成派生。
+          </p>
+        </div>
+        <div className="team-legend" aria-label="图例">
+          <span><i className="legend-dot bar-requirement" />产品需求</span>
+          <span><i className="legend-dot bar-feature" />特性</span>
+          <span><i className="legend-dot bar-story" />用户故事</span>
+          <span><i className="legend-dot bar-personal" />任务 / 个人色</span>
+          <span><i className="legend-dot legend-warning" />提醒</span>
+        </div>
+      </div>
+
+      {eligible.length === 0 ? (
+        <div className="state-card empty-state team-empty" data-testid="team-gate-empty">
+          <span className="state-icon"><Inbox size={26} aria-hidden="true" /></span>
+          <h2>所选季度没有满足展示条件的产品需求</h2>
+          <p>需要先让该需求下所有特性、故事、任务都在所选季度内且没有错误。下方列出暂不展示的原因，可跳转到对应追溯检查继续调整。</p>
+        </div>
+      ) : filtersActive && visibleGroups.length === 0 ? (
+        <div className="state-card empty-state team-empty" data-testid="team-member-empty">
+          <span className="state-icon"><Inbox size={26} aria-hidden="true" /></span>
+          <h2>当前成员筛选下没有可展示的工作项</h2>
+          <p>可以点“全部显示”恢复，或切换其他季度。</p>
+          <div className="state-actions">
+            <button type="button" className="btn btn-primary" onClick={showAllMembers}>全部显示</button>
+          </div>
+        </div>
+      ) : null}
+
+      {visibleGroups.length > 0 ? (
+        <>
+          <div className="team-timeline-scroll" data-testid="team-view-timeline">
+            <div className="team-timeline team-hierarchy">
+              <div className="timeline-head">
+                <div className="timeline-head-label">
+                  <span>产品需求 / 特性 / 用户故事 / 任务</span>
+                  <small>默认全部铺开 · {eligible.length} 条满足条件的产品需求</small>
+                </div>
+                <div
+                  className="timeline-axis"
+                  style={{ "--team-cols": Math.max(columns.length, 1) } as React.CSSProperties}
+                >
+                  {columns.map((column) => (
+                    <span key={column.key} title={column.title}>{column.label}</span>
+                  ))}
+                </div>
+              </div>
+              {visibleRows.map((entry) => renderRow(entry))}
+            </div>
+          </div>
+          <div className="team-footnote">
+            <span><CalendarDays size={14} aria-hidden="true" />日期按 {board.timezone} 自然日绘制条带</span>
+            <span><Link2 size={14} aria-hidden="true" />产品需求跨度由 RND 特性派生；任务条使用个人色</span>
+            <span>点击工作项打开详情；成员筛选仅影响工作项条，不改变需求跨度</span>
+          </div>
+        </>
+      ) : null}
+
+      {hidden.length > 0 ? (
+        <section className="team-gate-section" data-testid="team-gate-section" aria-label="暂不展示的产品需求">
+          <div className="section-heading team-gate-heading">
+            <div>
+              <h2>暂不展示的产品需求</h2>
+              <span className="section-count">{hidden.length} 条</span>
+            </div>
+            <p>展示门槛：所有子项在所选季度内且没有错误。点击“去追溯检查”会定位到对应需求的追溯分支；调整后回来即可展示。</p>
+          </div>
+          <div className="team-gate-list">
+            {hidden.map((analysis) => {
+              const owner = analysis.root.assignee;
+              const ownerColor = personalColor(owner?.id, memberColors);
+              return (
+                <article
+                  key={analysis.root.id}
+                  className="team-gate-card"
+                  data-testid={`team-gate-${analysis.root.key}`}
+                >
+                  <div className="team-gate-main">
+                    <div className="team-gate-title">
+                      <span className="role-tag role-requirement">产品需求</span>
+                      <span className="work-key">{analysis.root.key}</span>
+                      <strong title={analysis.root.title}>{analysis.root.title}</strong>
+                      {owner ? (
+                        <span className="team-gate-owner">
+                          <span
+                            className="avatar avatar-xs"
+                            style={{ background: ownerColor, color: "#fff" }}
+                          >
+                            {initials(owner.name)}
+                          </span>
+                          {owner.name}
+                        </span>
+                      ) : null}
+                    </div>
+                    <ul className="team-gate-reasons">
+                      {analysis.reasons.map((reason) => (
+                        <li key={reason}>{reason}</li>
+                      ))}
+                    </ul>
+                    <div className="team-gate-meta">
+                      {analysis.featureCount > 0 ? (
+                        <span>
+                          RND 特性 {analysis.featureCount} 个
+                          {analysis.derivedStart && analysis.derivedDue
+                            ? ` · 派生跨度 ${analysis.derivedStart} ～ ${analysis.derivedDue}`
+                            : " · 暂无可派生日期"}
+                        </span>
+                      ) : null}
+                      {analysis.warningCount > 0 ? (
+                        <span>另有 {analysis.warningCount} 个提醒（不阻止展示）</span>
+                      ) : null}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-quiet btn-small team-gate-link"
+                    data-testid={`team-gate-link-${analysis.root.key}`}
+                    onClick={() => onJumpToTrace(analysis.root.id)}
+                  >
+                    去追溯检查
+                    <span aria-hidden="true">→</span>
+                  </button>
+                </article>
+              );
+            })}
+          </div>
+        </section>
+      ) : null}
+    </div>
+  );
+}
+
+function teamRoleLabel(role: PlanNode["role"]): string {
+  if (role === "requirement") return "产品需求";
+  if (role === "feature") return "特性";
+  if (role === "story") return "用户故事";
+  if (role === "task") return "任务";
+  return "工作项";
+}
+
+function teamNodeTooltip(node: PlanNode): string {
+  const lines = [
+    `${teamRoleLabel(node.role)} ${node.key} ${node.title}`,
+    `负责人：${node.assignee?.name || "未分配"}`,
+    `排期：${formatRange(node.start, node.due)}`,
+  ];
+  if (node.issues.length > 0) {
+    lines.push("问题：");
+    for (const issue of node.issues) {
+      lines.push(
+        `${issue.severity === "error" ? "错误" : "提醒"}｜${issue.title}：${issue.message}`,
+      );
+    }
+  } else {
+    lines.push("当前节点无错误/提醒");
+  }
+  lines.push("点击打开详情");
+  return lines.join("\n");
+}
+
+function TeamQuarterOverview({
+  board,
+  onOpenNode,
+  onJumpToTrace,
+}: {
+  board: BoardResponse;
+  onOpenNode: (node: PlanNode) => void;
+  onJumpToTrace: (rootId: string) => void;
+}) {
+  const [focusMember, setFocusMember] = useState<string | null>(null);
+  const [hiddenMembers, setHiddenMembers] = useState<Set<string>>(new Set());
+  useEffect(() => {
+    setFocusMember(null);
+    setHiddenMembers(new Set());
+  }, [board.scope.period_id]);
+
+  const quarterStart = parseDay(board.scope.start);
+  const quarterEnd = parseDay(board.scope.end);
+  const memberColors = useMemo(() => buildMemberColors(board.people), [board.people]);
+  const analyses = useMemo(
+    () =>
+      board.requirements
+        .map(analyzeTeamRoot)
+        .sort((left, right) =>
+          (left.derivedStart || "9999").localeCompare(right.derivedStart || "9999") ||
+          left.root.key.localeCompare(right.root.key, "zh-CN"),
+        ),
+    [board.requirements],
+  );
+  const eligible = analyses.filter((analysis) => analysis.eligible);
+  const hidden = analyses.filter((analysis) => !analysis.eligible);
+  const analysisByRoot = new Map(analyses.map((analysis) => [analysis.root.id, analysis]));
+
+  // The axis covers the actual spans of eligible requirements. A requirement
+  // that overlaps the quarter may start before its first day (e.g. SP5 starts
+  // in December) and we do not clip its children at the quarter boundary.
+  let scheduleStart = quarterStart;
+  let scheduleEnd = quarterEnd;
+  for (const analysis of eligible) {
+    for (const node of collectSubtree(analysis.root)) {
+      const start = parseDay(node.start);
+      const due = parseDay(node.due);
+      if (start !== null && scheduleStart !== null) scheduleStart = Math.min(scheduleStart, start);
+      if (due !== null && scheduleEnd !== null) scheduleEnd = Math.max(scheduleEnd, due);
+    }
+  }
+  const columns =
+    scheduleStart === null || scheduleEnd === null
+      ? []
+      : buildColumns("quarter", scheduleStart, scheduleEnd);
+  const totalDays =
+    scheduleStart === null || scheduleEnd === null ? 1 : dayDiff(scheduleEnd, scheduleStart) + 1;
+  const startPercent = (value: string | null | undefined): number | null => {
+    const ms = parseDay(value);
+    if (ms === null || scheduleStart === null) return null;
+    return Math.min(100, Math.max(0, (dayDiff(ms, scheduleStart) / totalDays) * 100));
+  };
+
+  const memberMap = new Map<string, string>();
+  let hasUnassigned = false;
+  for (const analysis of eligible) {
+    for (const node of collectSubtree(analysis.root)) {
+      if (node.role === "requirement") continue;
+      if (node.assignee) memberMap.set(node.assignee.id, node.assignee.name);
+      else hasUnassigned = true;
+    }
+  }
+  const orderedMembers = [...memberMap.entries()].sort((left, right) =>
+    left[1].localeCompare(right[1], "zh-CN"),
+  );
+  const membersForChips: { id: string; name: string }[] = orderedMembers.map(([id, name]) => ({
+    id,
+    name,
+  }));
+  if (hasUnassigned) membersForChips.push({ id: "unassigned", name: "未分配" });
+
+  const filtersActive = focusMember !== null || hiddenMembers.size > 0;
+  const memberVisible = (node: PlanNode): boolean => {
+    const memberId = node.assignee?.id || "unassigned";
+    if (focusMember !== null) return memberId === focusMember;
+    return !hiddenMembers.has(memberId);
+  };
+  const toggleFocus = (memberId: string) => {
+    setFocusMember((current) => (current === memberId ? null : memberId));
+    setHiddenMembers((current) => {
+      if (!current.has(memberId)) return current;
+      const next = new Set(current);
+      next.delete(memberId);
+      return next;
+    });
+  };
+  const toggleHidden = (memberId: string) => {
+    setHiddenMembers((current) => {
+      const next = new Set(current);
+      if (next.has(memberId)) next.delete(memberId);
+      else next.add(memberId);
+      return next;
+    });
+    setFocusMember((current) => (current === memberId ? null : current));
+  };
+  const showAllMembers = () => {
+    setFocusMember(null);
+    setHiddenMembers(new Set());
+  };
+  const focusName =
+    focusMember === null
+      ? ""
+      : focusMember === "unassigned"
+        ? "未分配"
+        : memberMap.get(focusMember) || "所选成员";
+  const hiddenNames = [...hiddenMembers].map((id) =>
+    id === "unassigned" ? "未分配" : memberMap.get(id) || id,
+  );
+  const filterSummary = focusMember
+    ? `仅看：${focusName}`
+    : hiddenMembers.size > 0
+      ? `已屏蔽：${hiddenNames.join("、")}`
+      : "当前显示全部成员的工作项";
+
+  interface OverviewLane {
+    feature: PlanNode;
+    featureMatches: boolean;
+    labelsStoryCount: number;
+    labelsTaskCount: number;
+    stories: PlanNode[];
+    tasks: PlanNode[];
+  }
+  interface OverviewRow {
+    analysis: TeamRootAnalysis;
+    lanes: OverviewLane[];
+    featureCount: number;
+    storyCount: number;
+    taskCount: number;
+    warningsCount: number;
+    warningsTooltip: string;
+  }
+  const overviewRows: OverviewRow[] = [];
+  for (const analysis of eligible) {
+    const allNodes = collectSubtree(analysis.root);
+    const features = allNodes.filter((node) => node.role === "feature");
+    const allStories = allNodes.filter((node) => node.role === "story");
+    const allTasks = allNodes.filter((node) => node.role === "task");
+    const warningEntries = allNodes.flatMap((node) =>
+      node.issues
+        .filter((issue) => issue.severity === "warning")
+        .map((issue) => ({ node, issue })),
+    );
+    const lanes: OverviewLane[] = [];
+    for (const feature of features) {
+      const descendants = collectSubtree(feature).slice(1);
+      const stories = descendants.filter((node) => node.role === "story");
+      const tasks = descendants.filter((node) => node.role === "task");
+      const featureMatches = !filtersActive || memberVisible(feature);
+      const visibleStories = filtersActive ? stories.filter(memberVisible) : stories;
+      const visibleTasks = filtersActive ? tasks.filter(memberVisible) : tasks;
+      if (filtersActive && !featureMatches && visibleStories.length === 0 && visibleTasks.length === 0) {
+        continue;
+      }
+      lanes.push({
+        feature,
+        featureMatches,
+        labelsStoryCount: visibleStories.length,
+        labelsTaskCount: visibleTasks.length,
+        stories: visibleStories,
+        tasks: visibleTasks,
+      });
+    }
+    if (filtersActive && lanes.length === 0) continue;
+    overviewRows.push({
+      analysis,
+      lanes,
+      featureCount: features.length,
+      storyCount: allStories.length,
+      taskCount: allTasks.length,
+      warningsCount: warningEntries.length,
+      warningsTooltip: warningEntries
+        .map(({ node, issue }) => `${node.key}｜${issue.title}：${issue.message}`)
+        .join("\n"),
+    });
+  }
+
+  const TRACK_TOP = 27;
+  const LANE_HEIGHT = 34;
+  const TRACK_BOTTOM = 7;
+
+  return (
+    <div data-testid="team-quarter-view" className="team-quarter-view">
+      {eligible.length > 0 ? (
+        <div className="team-members-panel card" data-testid="team-member-bar">
+          <div className="team-members-head">
+            <span className="team-members-title">
+              <UsersRound size={15} aria-hidden="true" />
+              团队成员
+            </span>
+            <span className="team-members-hint">
+              点姓名只看 TA；点眼睛屏蔽/恢复。筛选只影响工作项条与圆点，需求跨度保持不变。
+            </span>
+            <span className="team-members-status" data-testid="team-member-filter-status">{filterSummary}</span>
+          </div>
+          <div className="team-member-chips" role="group" aria-label="按团队成员筛选团队视图">
+            <button
+              type="button"
+              className={cn("team-member-all", !filtersActive && "is-active")}
+              aria-pressed={!filtersActive}
+              data-testid="team-member-show-all"
+              onClick={showAllMembers}
+            >
+              全部显示
+            </button>
+            {membersForChips.map((member) => {
+              const color = personalColor(member.id === "unassigned" ? null : member.id, memberColors);
+              const hiddenMember = hiddenMembers.has(member.id);
+              const focused = focusMember === member.id;
+              return (
+                <span
+                  key={member.id}
+                  className={cn("team-member-chip", focused && "is-focused", hiddenMember && "is-hidden")}
+                  style={{ "--member-color": color } as React.CSSProperties}
+                >
+                  <button
+                    type="button"
+                    className="team-member-focus-btn"
+                    aria-pressed={focused}
+                    data-testid={`team-member-focus-${member.id}`}
+                    title={focused ? `取消只看 ${member.name}` : `只看 ${member.name} 的工作项`}
+                    onClick={() => toggleFocus(member.id)}
+                  >
+                    <span className="member-color-dot" style={{ background: color }} aria-hidden="true" />
+                    {member.name}
+                  </button>
+                  <button
+                    type="button"
+                    className="team-member-eye"
+                    aria-pressed={hiddenMember}
+                    aria-label={hiddenMember ? `恢复显示 ${member.name} 的工作项` : `屏蔽 ${member.name} 的工作项`}
+                    data-testid={`team-member-hide-${member.id}`}
+                    title={hiddenMember ? `恢复显示 ${member.name}` : `屏蔽 ${member.name}`}
+                    onClick={() => toggleHidden(member.id)}
+                  >
+                    {hiddenMember ? <EyeOff size={14} aria-hidden="true" /> : <Eye size={14} aria-hidden="true" />}
+                  </button>
+                </span>
+              );
+            })}
+          </div>
+        </div>
+      ) : null}
+
+      <div className="team-section-heading team-quarter-heading">
+        <div>
+          <h2>团队视图 · 需求排期总览</h2>
+          <p>
+            一眼看整体：每行一个产品需求。绿色条＝需求派生跨度（RND 特性最早开始 → 最晚完成），
+            青色条＝该需求下 RND 特性排期；蓝点＝用户故事开始日，彩点＝任务开始日（个人色）。
+            展示门槛：全部子项在所选季度内且零错误（提醒保留）；悬停条/点看负责人、日期与提醒详情，点击打开详情抽屉。
+          </p>
+        </div>
+        <div className="team-legend" aria-label="图例">
+          <span><i className="legend-dot bar-requirement" />需求跨度</span>
+          <span><i className="legend-dot bar-feature" />特性</span>
+          <span><i className="legend-dot legend-story-dot" />故事开始</span>
+          <span><i className="legend-dot legend-task-dot" />任务开始</span>
+          <span><i className="legend-dot legend-warning-ring" />提醒标记</span>
+        </div>
+      </div>
+
+      {eligible.length === 0 ? (
+        <div className="state-card empty-state team-empty" data-testid="team-gate-empty">
+          <span className="state-icon"><Inbox size={26} aria-hidden="true" /></span>
+          <h2>所选季度没有满足展示条件的产品需求</h2>
+          <p>需要先让该需求下所有特性、故事、任务都在所选季度内且没有错误。下方列出暂不展示的原因，可跳转到对应追溯检查继续调整。</p>
+        </div>
+      ) : filtersActive && overviewRows.length === 0 ? (
+        <div className="state-card empty-state team-empty" data-testid="team-member-empty">
+          <span className="state-icon"><Inbox size={26} aria-hidden="true" /></span>
+          <h2>当前成员筛选下没有可展示的工作项</h2>
+          <p>可以点“全部显示”恢复，或切换其他季度。</p>
+          <div className="state-actions">
+            <button type="button" className="btn btn-primary" onClick={showAllMembers}>全部显示</button>
+          </div>
+        </div>
+      ) : null}
+
+      {overviewRows.length > 0 ? (
+        <>
+          <div className="team-timeline-scroll" data-testid="team-view-timeline">
+            <div className="team-timeline team-hierarchy">
+              <div className="timeline-head">
+                <div className="timeline-head-label">
+                  <span>产品需求排期总览</span>
+                  <small>
+                    {formatRange(board.scope.start, board.scope.end)} 季度 · 时间轴按展示需求实际跨度展开
+                  </small>
+                </div>
+                <div
+                  className="timeline-axis"
+                  style={{ "--team-cols": Math.max(columns.length, 1) } as React.CSSProperties}
+                >
+                  {columns.map((column) => (
+                    <span key={column.key} title={column.title}>{column.label}</span>
+                  ))}
+                </div>
+              </div>
+              {overviewRows.map((row) => {
+                const { analysis, lanes, featureCount, storyCount, taskCount, warningsCount } = row;
+                const root = analysis.root;
+                const owner = root.assignee;
+                const ownerColor = personalColor(owner?.id, memberColors);
+                const bandGeometry = geometryForRange(
+                  analysis.derivedStart,
+                  analysis.derivedDue,
+                  scheduleStart,
+                  scheduleEnd,
+                );
+                const trackHeight = TRACK_TOP + lanes.length * LANE_HEIGHT + TRACK_BOTTOM;
+                const warningChipTitle =
+                  warningsCount > 0
+                    ? `${warningsCount} 个提醒：\n${row.warningsTooltip}`
+                    : "该需求当前没有提醒";
+                const bandTitle = [
+                  `产品需求 ${root.key} ${root.title}`,
+                  `负责人：${owner?.name || "未分配"}`,
+                  `派生跨度：${formatRange(analysis.derivedStart, analysis.derivedDue)}（RND 特性最早开始 → 最晚完成）`,
+                  "展示门槛已满足：全部子项在季度内且零错误",
+                  warningsCount > 0
+                    ? `共有 ${warningsCount} 个提醒（不阻止展示）：\n${row.warningsTooltip}`
+                    : "子项没有提醒",
+                  "点击打开产品需求详情",
+                ].join("\n");
+                return (
+                  <article
+                    key={root.id}
+                    className="team-overview-row"
+                    data-testid={`team-overview-${root.key}`}
+                    data-overview-requirement={root.key}
+                  >
+                    <button
+                      type="button"
+                      className="team-overview-info"
+                      onClick={() => onOpenNode(root)}
+                      data-testid={`team-overview-info-${root.key}`}
+                    >
+                      <span className="team-overview-title-line">
+                        <span className="role-tag role-requirement">需求</span>
+                        <span className="work-key">{root.key}</span>
+                        <strong className="team-overview-title">{root.title}</strong>
+                      </span>
+                      <span className="team-overview-meta">
+                        {owner ? (
+                          <span className="teamplan-owner">
+                            <span
+                              className="avatar avatar-xs"
+                              style={{ background: ownerColor, color: "#fff" }}
+                            >
+                              {initials(owner.name)}
+                            </span>
+                            {owner.name}
+                          </span>
+                        ) : (
+                          <span className="missing-inline">未分配</span>
+                        )}
+                        <span
+                          className="team-overview-derived"
+                          title="开始=所属 RND 特性最早开始日；完成=最晚完成日"
+                        >
+                          派生 {formatRange(analysis.derivedStart, analysis.derivedDue)}
+                        </span>
+                        <span>{featureCount} 特性 · {storyCount} 故事 · {taskCount} 任务</span>
+                        <span
+                          className={cn(
+                            "team-overview-warning-chip",
+                            warningsCount === 0 && "is-clean",
+                          )}
+                          title={warningChipTitle}
+                          data-testid={`team-warning-summary-${root.key}`}
+                        >
+                          {warningsCount > 0 ? (
+                            <>
+                              <Clock3 size={11} aria-hidden="true" />
+                              {warningsCount} 个提醒
+                            </>
+                          ) : (
+                            "无提醒"
+                          )}
+                        </span>
+                      </span>
+                    </button>
+                    <div
+                      className="timeline-track team-overview-track"
+                      style={{
+                        height: trackHeight,
+                        "--team-cols": Math.max(columns.length, 1),
+                      } as React.CSSProperties}
+                    >
+                      {bandGeometry ? (
+                        <button
+                          type="button"
+                          className="timeline-bar bar-requirement overview-req-band"
+                          style={{ left: `${bandGeometry.left}%`, width: `${bandGeometry.width}%` }}
+                          title={bandTitle}
+                          data-testid={`team-req-band-${root.key}`}
+                          onClick={() => onOpenNode(root)}
+                        >
+                          {bandGeometry.width >= 7 ? <span>{root.key}</span> : null}
+                        </button>
+                      ) : null}
+                      {lanes.map((lane, laneIndex) => {
+                        const laneTop = TRACK_TOP + laneIndex * LANE_HEIGHT;
+                        const featureGeometry = geometryForRange(
+                          lane.feature.start,
+                          lane.feature.due,
+                          scheduleStart,
+                          scheduleEnd,
+                        );
+                        const featureHasWarning = lane.feature.issues.some(
+                          (issue) => issue.severity === "warning",
+                        );
+                        return (
+                          <Fragment key={lane.feature.id}>
+                            {featureGeometry ? (
+                              <button
+                                type="button"
+                                className={cn(
+                                  "timeline-bar bar-feature overview-feature-bar",
+                                  featureHasWarning && "overview-has-warning",
+                                  !lane.featureMatches && "overview-context",
+                                )}
+                                style={{
+                                  left: `${featureGeometry.left}%`,
+                                  width: `${featureGeometry.width}%`,
+                                  top: laneTop,
+                                }}
+                                title={`${teamNodeTooltip(lane.feature)}\n含 ${lane.stories.length} 个可见故事、${lane.tasks.length} 个可见任务`}
+                                data-testid={`team-feature-${lane.feature.key}`}
+                                onClick={() => onOpenNode(lane.feature)}
+                              >
+                                {featureGeometry.width >= 6 ? <span>{lane.feature.key}</span> : null}
+                              </button>
+                            ) : null}
+                            {lane.stories.map((story) => {
+                              const left = startPercent(story.start);
+                              if (left === null) return null;
+                              const hasWarning = story.issues.some(
+                                (issue) => issue.severity === "warning",
+                              );
+                              return (
+                                <button
+                                  key={story.id}
+                                  type="button"
+                                  className={cn(
+                                    "overview-dot",
+                                    "overview-story-dot",
+                                    hasWarning && "overview-has-warning",
+                                  )}
+                                  style={{ left: `${left}%`, top: laneTop + 18 }}
+                                  title={teamNodeTooltip(story)}
+                                  aria-label={`用户故事 ${story.key} ${story.title}`}
+                                  data-testid={`team-story-${story.key}`}
+                                  onClick={() => onOpenNode(story)}
+                                />
+                              );
+                            })}
+                            {lane.tasks.map((task) => {
+                              const left = startPercent(task.start);
+                              if (left === null) return null;
+                              const hasWarning = task.issues.some(
+                                (issue) => issue.severity === "warning",
+                              );
+                              return (
+                                <button
+                                  key={task.id}
+                                  type="button"
+                                  className={cn(
+                                    "overview-dot",
+                                    "overview-task-dot",
+                                    hasWarning && "overview-has-warning",
+                                  )}
+                                  style={{
+                                    left: `${left}%`,
+                                    top: laneTop + 26,
+                                    background: personalColor(task.assignee?.id, memberColors),
+                                  }}
+                                  title={teamNodeTooltip(task)}
+                                  aria-label={`任务 ${task.key} ${task.title}`}
+                                  data-testid={`team-task-${task.key}`}
+                                  onClick={() => onOpenNode(task)}
+                                />
+                              );
+                            })}
+                          </Fragment>
+                        );
+                      })}
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          </div>
+          <div className="team-footnote">
+            <span><CalendarDays size={14} aria-hidden="true" />条带按排期跨度；圆点按开始日；时间为自然日</span>
+            <span><Link2 size={14} aria-hidden="true" />需求跨度由 RND 特性派生；任务圆点使用个人色</span>
+            <span>悬停条/圆点查看负责人、日期与提醒详情；点击打开详情抽屉</span>
+          </div>
+        </>
+      ) : null}
+
+      {hidden.length > 0 ? (
+        <section className="team-gate-section" data-testid="team-gate-section" aria-label="暂不展示的产品需求">
+          <div className="section-heading team-gate-heading">
+            <div>
+              <h2>暂不展示的产品需求</h2>
+              <span className="section-count">{hidden.length} 条</span>
+            </div>
+            <p>展示门槛：所有子项在所选季度内且没有错误。悬停查看原因摘要；点击“去追溯检查”定位对应需求分支，调整后回来即可展示。</p>
+          </div>
+          <div className="team-gate-list">
+            {hidden.map((analysis) => {
+              const owner = analysis.root.assignee;
+              const ownerColor = personalColor(owner?.id, memberColors);
+              const summary = [
+                ...analysis.reasons,
+                ...(analysis.warningCount > 0
+                  ? [`另有 ${analysis.warningCount} 个提醒（不阻止展示）`]
+                  : []),
+              ].join("；");
+              const tooltip = [
+                `产品需求 ${analysis.root.key} ${analysis.root.title}`,
+                `负责人：${owner?.name || "未分配"}`,
+                analysis.derivedStart && analysis.derivedDue
+                  ? `RND 特性派生跨度：${analysis.derivedStart} ～ ${analysis.derivedDue}`
+                  : "暂无可派生日期",
+                `原因：${summary}`,
+                analysis.featureCount > 0 ? `RND 特性 ${analysis.featureCount} 个` : "",
+                "点击“去追溯检查”定位到对应需求分支",
+              ]
+                .filter(Boolean)
+                .join("\n");
+              return (
+                <article
+                  key={analysis.root.id}
+                  className="team-gate-card team-gate-card-compact"
+                  data-testid={`team-gate-${analysis.root.key}`}
+                  title={tooltip}
+                >
+                  <div className="team-gate-main">
+                    <div className="team-gate-title">
+                      <span className="role-tag role-requirement">产品需求</span>
+                      <span className="work-key">{analysis.root.key}</span>
+                      <strong title={analysis.root.title}>{analysis.root.title}</strong>
+                      {owner ? (
+                        <span className="team-gate-owner">
+                          <span
+                            className="avatar avatar-xs"
+                            style={{ background: ownerColor, color: "#fff" }}
+                          >
+                            {initials(owner.name)}
+                          </span>
+                          {owner.name}
+                        </span>
+                      ) : null}
+                    </div>
+                    <div className="team-gate-summary">{summary}</div>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-quiet btn-small team-gate-link"
+                    data-testid={`team-gate-link-${analysis.root.key}`}
+                    onClick={() => onJumpToTrace(analysis.root.id)}
+                  >
+                    去追溯检查
+                    <span aria-hidden="true">→</span>
+                  </button>
+                </article>
+              );
+            })}
+          </div>
+        </section>
+      ) : null}
+    </div>
+  );
+}
+
 export function TeamPlanPage({
   onSessionRefresh,
   onSessionExpired,
@@ -239,6 +1521,7 @@ export function TeamPlanPage({
   const { notify } = useToast();
   const initial = useMemo(() => new URLSearchParams(window.location.search), []);
   const [view, setView] = useState<ViewKind>(initial.get("view") === "sprint" ? "sprint" : "quarter");
+  const [planMode, setPlanMode] = useState<"team" | "personal">("team");
   const [period, setPeriod] = useState(initial.get("period") || "");
   const [person, setPerson] = useState(initial.get("person") || "all");
   const [board, setBoard] = useState<BoardResponse | null>(null);
@@ -393,6 +1676,7 @@ export function TeamPlanPage({
 
   const changeView = (nextView: ViewKind) => {
     if (nextView === view) return;
+    if (nextView === "quarter") setPlanMode("team");
     setView(nextView);
     setPeriod("");
     setSearchText("");
@@ -680,6 +1964,12 @@ export function TeamPlanPage({
       : person === "unassigned"
         ? "未分配"
         : board.people.find((entry) => entry.id === person)?.name || "所选成员";
+  const teamMode = view === "quarter" && planMode === "team";
+  const jumpToTrace = (rootId: string) => {
+    const params = new URLSearchParams({ view: "quarter", focus: rootId });
+    if (board.scope.period_id) params.set("period", board.scope.period_id);
+    navigate(`/board?${params.toString()}`);
+  };
 
   return (
     <div data-testid="team-page" className="team-page">
@@ -691,7 +1981,7 @@ export function TeamPlanPage({
             <strong>团队计划</strong>
           </div>
           <h1>团队计划</h1>
-          <p>像 Jira Timeline 一样按成员查看团队在季度与 Sprint 的时间安排；点击工作项查看问题与追溯关系。</p>
+          <p>团队视图按产品需求查看 RND 特性、用户故事与任务的季度计划；个人视图按成员泳道查看时间安排。</p>
         </div>
         <div className="page-actions">
           <button
@@ -740,6 +2030,30 @@ export function TeamPlanPage({
               Sprint
             </button>
           </div>
+          {view === "quarter" ? (
+            <div className="view-switch plan-mode-switch" role="group" aria-label="Plan 视图">
+              <button
+                type="button"
+                className={cn(planMode === "team" && "is-active")}
+                aria-pressed={planMode === "team"}
+                data-testid="team-plan-view-team"
+                onClick={() => setPlanMode("team")}
+              >
+                <UsersRound size={15} aria-hidden="true" />
+                团队视图
+              </button>
+              <button
+                type="button"
+                className={cn(planMode === "personal" && "is-active")}
+                aria-pressed={planMode === "personal"}
+                data-testid="team-plan-view-personal"
+                onClick={() => setPlanMode("personal")}
+              >
+                <Rows3 size={15} aria-hidden="true" />
+                个人视图
+              </button>
+            </div>
+          ) : null}
           <div className="period-picker">
             <CalendarDays size={17} aria-hidden="true" />
             <label htmlFor="team-period-select" className="sr-only">选择团队计划周期</label>
@@ -779,6 +2093,7 @@ export function TeamPlanPage({
           </span>
         </div>
 
+        {!teamMode ? (
         <div className="team-filter-bar">
           <div className="filter-select team-person-select">
             <UserRoundSearch size={16} aria-hidden="true" />
@@ -841,8 +2156,13 @@ export function TeamPlanPage({
             收起全部
           </button>
         </div>
+        ) : null}
       </div>
 
+      {teamMode ? (
+        <TeamQuarterOverview board={board} onOpenNode={setSelectedNode} onJumpToTrace={jumpToTrace} />
+      ) : (
+        <>
       {hasFilters ? (
         <div className="filter-result-line team-filter-line" role="status" data-testid="team-filter-line">
           <span>
@@ -919,6 +2239,8 @@ export function TeamPlanPage({
             <span><Link2 size={14} aria-hidden="true" />工作项来自 RND / DLV 与产品管理关联；本页只读，不写回 PingCode</span>
             <span>点击成员姓名可只看 TA；个人视图会写入地址栏，方便收藏或分享</span>
           </div>
+        </>
+      )}
         </>
       )}
 

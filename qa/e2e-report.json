@@ -1,77 +1,77 @@
 {
-  "started_at": "2026-12-27T14:03:09.138Z",
+  "started_at": "2026-12-27T15:03:21.599Z",
   "base_url": "http://127.0.0.1:8790",
   "browser": "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
   "steps": [
     {
       "name": "登录页完整渲染且无外部依赖",
       "status": "passed",
-      "duration_ms": 1704
+      "duration_ms": 1702
     },
     {
       "name": "演示登录进入团队计划检查页，产品需求、来源工单与交付链路完整呈现",
       "status": "passed",
-      "duration_ms": 2121
+      "duration_ms": 1579
     },
     {
-      "name": "团队计划预览：成员泳道时间轴、个人聚焦与 Sprint",
+      "name": "团队计划：Plan 团队视图门禁 + 个人视图成员泳道 + Sprint",
       "status": "passed",
-      "duration_ms": 1708
+      "duration_ms": 1237
     },
     {
       "name": "问题筛选、负责人筛选与全文搜索会裁剪追溯路径",
       "status": "passed",
-      "duration_ms": 1476
+      "duration_ms": 869
     },
     {
       "name": "Sprint 规划只检查承诺项：成员负荷、任务窗口与周期切换",
       "status": "passed",
-      "duration_ms": 892
+      "duration_ms": 670
     },
     {
       "name": "工作项抽屉展示日期、负责人与逐条检查解释",
       "status": "passed",
-      "duration_ms": 1020
+      "duration_ms": 943
     },
     {
       "name": "导出当前看板 CSV 供规划会议留档",
       "status": "passed",
-      "duration_ms": 800
+      "duration_ms": 580
     },
     {
       "name": "跨项目关联：智能候选采用、手动新建、移除与失效保护",
       "status": "passed",
-      "duration_ms": 6728
+      "duration_ms": 6343
     },
     {
       "name": "设置页展示角色映射，保存并重新同步后看板保持一致",
       "status": "passed",
-      "duration_ms": 2421
+      "duration_ms": 2219
     },
     {
       "name": "退出登录清除服务端会话并回到登录页",
       "status": "passed",
-      "duration_ms": 79
+      "duration_ms": 65
     },
     {
       "name": "真实个人令牌登录：首次配置并同步模拟 PingCode（含分页）",
       "status": "passed",
-      "duration_ms": 3765
+      "duration_ms": 3693
     },
     {
       "name": "真实工作区：空关联、候选发现、采用与移除",
       "status": "passed",
-      "duration_ms": 846
+      "duration_ms": 631
     },
     {
       "name": "真实工作区退出登录",
       "status": "passed",
-      "duration_ms": 73
+      "duration_ms": 141
     },
     {
       "name": "移动端 390px：登录、顶部导航与校验口径抽屉无横向溢出",
       "status": "passed",
-      "duration_ms": 1690
+      "duration_ms": 1568
     },
     {
       "name": "离线约束与运行错误检查",
@@ -137,5 +137,5 @@
     }
   },
   "status": "passed",
-  "finished_at": "2026-12-27T14:03:38.970Z"
+  "finished_at": "2026-12-27T15:03:47.120Z"
 }

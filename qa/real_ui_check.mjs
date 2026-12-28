@@ -364,8 +364,133 @@ try {
   assert.equal(q1.requirements[0].tickets[0].key, "ACME-T1");
   assert.equal(q1.requirements[0].children[0].link_kind, "idea");
 
-  // ------------------------------------------- team plan prototype (Jira-like)
+  // ------------------------------------------ team plan · Plan team view default
   await page.goto(`${BASE}/team?view=quarter&period=2027-Q1`, { waitUntil: "networkidle" });
+  await page.waitForSelector('[data-testid="team-quarter-view"]');
+  await waitFor(
+    async () => (await page.locator('[data-testid="team-view-timeline"] .team-overview-row').count()) === 2,
+    "real team overview 2 compact requirement rows",
+  );
+  // Gate: ACME-2 and ACME-5 have all children in Q1 and zero errors; warnings remain.
+  assert.equal(await page.locator(".team-overview-row").count(), 2);
+  assert.equal(await page.locator(".overview-req-band").count(), 2);
+  assert.equal(await page.locator(".overview-feature-bar").count(), 4);
+  assert.equal(await page.locator(".overview-story-dot").count(), 8);
+  assert.equal(await page.locator(".overview-task-dot").count(), 16);
+  // 3 feature warnings (RND-3, RND-4, RND-8) + 1 story warning (DLV-16).
+  assert.equal(await page.locator(".overview-has-warning").count(), 4);
+  // The requirement span is derived from the earliest RND start and latest RND finish.
+  const stsp2Row = await page.locator('[data-testid="team-overview-ACME-2"]').innerText();
+  assert.ok(stsp2Row.includes("2027.02.01") && stsp2Row.includes("03.26"));
+  assert.ok(stsp2Row.includes("派生"));
+  const stsp5Row = await page.locator('[data-testid="team-overview-ACME-5"]').innerText();
+  assert.ok(stsp5Row.includes("2026.12.14") && stsp5Row.includes("2027.02.26"));
+  assert.ok((await page.locator('[data-testid="team-warning-summary-ACME-2"]').innerText()).includes("2 个提醒"));
+  assert.ok((await page.locator('[data-testid="team-warning-summary-ACME-5"]').innerText()).includes("2 个提醒"));
+  const warningSummaryTitle = await page.locator('[data-testid="team-warning-summary-ACME-2"]').getAttribute("title");
+  assert.ok(warningSummaryTitle.includes("RND-3｜拆分预估低于父项"));
+  // Hover info on a warning bar/dot carries the specific issue message.
+  const featureWarningTitle = await page.locator('[data-testid="team-feature-RND-3"]').getAttribute("title");
+  assert.ok(featureWarningTitle.includes("特性 RND-3"));
+  assert.ok(featureWarningTitle.includes("负责人："));
+  assert.ok(featureWarningTitle.includes("拆分预估低于父项"));
+  const storyWarningTitle = await page.locator('[data-testid="team-story-DLV-16"]').getAttribute("title");
+  assert.ok(storyWarningTitle.includes("用户故事 DLV-16"));
+  assert.ok(storyWarningTitle.includes("拆分预估低于父项"));
+  const taskHoverTitle = await page.locator('[data-testid="team-task-DLV-35"]').getAttribute("title");
+  assert.ok(taskHoverTitle.includes("任务 DLV-35"));
+  assert.ok(taskHoverTitle.includes("负责人："));
+  // Clicking a warning bar opens the existing inspector with the issue explanation.
+  await page.locator('[data-testid="team-feature-RND-3"]').click();
+  await page.waitForSelector('[data-testid="node-inspector"]');
+  assert.ok((await page.locator('[data-testid="node-inspector"]').innerText()).includes("拆分预估低于父项"));
+  await page.keyboard.press("Escape");
+  await page.locator('[data-testid="node-inspector"]').waitFor({ state: "detached" });
+  assert.equal(await page.locator(".team-member-chip").count(), 4);
+  assert.ok((await page.locator('[data-testid="team-member-focus-' + STATE.team.suqing.id + '"]').count()) === 1);
+  assert.ok((await page.locator('[data-testid="team-member-focus-' + STATE.team.linzhixia.id + '"]').count()) === 0);
+  // Four requirements are gated out; reasons and links to their trace branch exist.
+  assert.equal(await page.locator(".team-gate-card").count(), 4);
+  const gate1 = await page.locator('[data-testid="team-gate-ACME-1"]').innerText();
+  assert.ok(gate1.includes("存在 4 个错误："));
+  assert.ok(gate1.includes("拆分预估超出父项 ×2"));
+  assert.ok(gate1.includes("子项晚于父项完成"));
+  assert.ok(gate1.includes("未登记预估工时"));
+  assert.ok(gate1.includes("1 个子项不在所选季度：DLV-26"));
+  assert.ok(gate1.includes("另有 3 个提醒（不阻止展示）"));
+  const gate3 = await page.locator('[data-testid="team-gate-ACME-3"]').innerText();
+  assert.ok(gate3.includes("存在 1 个错误：未填写负责人"));
+  assert.ok(gate3.includes("另有 1 个提醒（不阻止展示）"));
+  await page.screenshot({ path: path.join(SCREENSHOTS, "28-real-team-plan.png") });
+  await page.locator(".team-gate-section").scrollIntoViewIfNeeded();
+  await page.waitForTimeout(200);
+  await page.screenshot({ path: path.join(SCREENSHOTS, "31-real-team-gate.png") });
+  await page.evaluate(() => window.scrollTo(0, 0));
+
+  // Top member filter: focus one member → personal color bars only for their items;
+  // ancestors that remain only as tree context get no bar. Hide works too.
+  await page.locator(`[data-testid="team-member-focus-${STATE.team.suqing.id}"]`).click();
+  await waitFor(
+    async () =>
+      (await page.locator('[data-testid="team-member-filter-status"]').innerText()).includes("仅看：苏晴") &&
+      (await page.locator(".overview-feature-bar.overview-context").count()) > 0 &&
+      (await page.locator(".overview-task-dot").count()) > 0 &&
+      (await page.locator(".overview-req-band").count()) === 2,
+    "real team view member focus",
+  );
+  const focusedTaskTitles = await page.locator(".overview-task-dot").evaluateAll((nodes) =>
+    nodes.map((node) => node.getAttribute("title") || ""),
+  );
+  assert.ok(focusedTaskTitles.length < 16);
+  assert.ok(focusedTaskTitles.every((title) => title.includes("负责人：苏晴")));
+  await page.locator('[data-testid="team-member-show-all"]').click();
+  await waitFor(
+    async () => (await page.locator('[data-testid="team-member-filter-status"]').innerText()).includes("当前显示全部成员"),
+    "real team view member filter reset",
+  );
+  await page.locator(`[data-testid="team-member-hide-${STATE.team.chenmo.id}"]`).click();
+  await waitFor(
+    async () =>
+      (await page.locator('[data-testid="team-member-filter-status"]').innerText()).includes("已屏蔽：陈墨") &&
+      (await page.locator(".overview-feature-bar.overview-context").count()) > 0,
+    "real team view member hide",
+  );
+  await page.locator('[data-testid="team-member-show-all"]').click();
+  await waitFor(
+    async () => (await page.locator('[data-testid="team-member-filter-status"]').innerText()).includes("当前显示全部成员"),
+    "real team view member hide reset",
+  );
+  // A personal-colored task bar exists (inline color) and the gate link opens the
+  // exact ACME-1 requirement branch in trace-check.
+  const taskBarColor = await page
+    .locator(".overview-task-dot")
+    .first()
+    .evaluate((element) => getComputedStyle(element).backgroundColor);
+  assert.ok(taskBarColor && taskBarColor !== "rgba(0, 0, 0, 0)");
+  await page.locator('[data-testid="team-gate-link-ACME-1"]').click();
+  await waitFor(
+    async () =>
+      new URL(page.url()).pathname === "/board" &&
+      new URL(page.url()).searchParams.get("focus") === i1.id &&
+      new URL(page.url()).searchParams.get("period") === "2027-Q1",
+    "gate link to trace-check ACME-1",
+  );
+  await waitBoard(page, 8, "2027-Q1");
+  assert.ok((await page.locator(`[data-testid="branch-${i1.id}"]`).count()) === 1);
+  await page.waitForTimeout(450);
+  assert.ok(
+    (await page.locator(`[data-testid="branch-${i1.id}"]`).getAttribute("class") || "").includes("branch-focus-target"),
+  );
+  await page.screenshot({ path: path.join(SCREENSHOTS, "32-real-team-trace-focus.png") });
+  await page.goBack({ waitUntil: "networkidle" });
+  await page.waitForSelector('[data-testid="team-quarter-view"]');
+  await waitFor(
+    async () => (await page.locator('[data-testid="team-view-timeline"] .team-overview-row').count()) === 2,
+    "team view restored after trace jump",
+  );
+
+  // Personal view keeps the original member-lane timeline (same data as before).
+  await page.click('[data-testid="team-plan-view-personal"]');
   await page.waitForSelector('[data-testid="team-page"] .team-timeline');
   await waitFor(async () => (await page.locator(".team-item").count()) === 84, "real team plan 84 scheduled items");
   const laneIds = await page.locator("section.team-lane:not(.is-unscheduled)").evaluateAll((nodes) =>
@@ -375,7 +500,6 @@ try {
   assert.ok(laneIds.includes(`team-lane-${STATE.team.suqing.id}`));
   assert.ok(!laneIds.includes(`team-lane-${STATE.team.linzhixia.id}`));
   assert.equal(await page.locator(".team-bar").count(), 84);
-  // Team-plan lanes also inherit the new quarter delivery rollup highlights.
   assert.equal(await page.locator(".team-item.row-has-error").count(), 8);
   assert.equal(await page.locator(".team-item.row-has-warning").count(), 10);
   assert.ok((await page.locator(".timeline-axis > span").count()) >= 12);
@@ -388,7 +512,6 @@ try {
   assert.ok((await f1TeamItem.innerText()).includes(firstFeature.key));
   assert.ok((await f1TeamItem.innerText()).includes("ACME-1"));
   assert.ok((await page.locator(`[data-testid="team-lane-${STATE.team.zhouyuan.id}"]`).innerText()).includes("周予安"));
-  await page.screenshot({ path: path.join(SCREENSHOTS, "28-real-team-plan.png") });
 
   // Focus a single member: one lane, 40 items, URL is shareable.
   await page.locator(`[data-testid="team-lane-focus-${STATE.team.suqing.id}"]`).click();
@@ -421,7 +544,7 @@ try {
   assert.equal(await page.locator(".timeline-offrange").count(), 3);
   assert.ok((await page.locator('[data-testid="team-page"]').innerText()).includes("Sprint 2027-01"));
   await page.screenshot({ path: path.join(SCREENSHOTS, "30-real-team-sprint.png") });
-  console.log("real team plan:", { plan_items: 84, lanes: 6, personal_items: 40, sprint_items: 25, sprint_bars: 22, sprint_offrange: 3, sprint_lanes: 3 });
+  console.log("real team plan:", { team_view_requirements: 2, team_view_overview_rows: 2, feature_bars: 4, story_dots: 8, task_dots: 16, team_view_gates: 4, personal_items: 84, sprint_items: 25, sprint_bars: 22, sprint_offrange: 3, sprint_lanes: 3 });
 
   console.log("REAL_UI_CHECK_OK");
   console.log("real Q4:", { groups: 3, tickets_shown: 6, checks: { schedule: 1, assignee: 1, estimate: 1, delivery: 7, traceability: 1 } });
