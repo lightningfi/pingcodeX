@@ -20,6 +20,7 @@ import {
   Workflow,
 } from "lucide-react";
 import { ApiError, api, errorMessage } from "../api";
+import { useRefreshSync } from "../components/RefreshSync";
 import { useToast } from "../components/Toast";
 import type {
   AuthSession,
@@ -168,12 +169,17 @@ export function SettingsPage({
 }: SettingsPageProps) {
   const navigate = useNavigate();
   const { notify } = useToast();
+  const {
+    active: refreshJob,
+    starting: refreshStarting,
+    startRefresh,
+    startRefreshAndWait,
+  } = useRefreshSync();
   const [catalog, setCatalog] = useState<CatalogResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [catalogRefreshing, setCatalogRefreshing] = useState(false);
   const [catalogError, setCatalogError] = useState<ApiError | null>(null);
   const [stage, setStage] = useState<"idle" | "saving" | "syncing">("idle");
-  const [manualSyncing, setManualSyncing] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [productId, setProductId] = useState("");
   const [parentId, setParentId] = useState("");
@@ -456,14 +462,23 @@ export function SettingsPage({
       await api.saveSettings(payload);
       saved = true;
       setSavedOnce(true);
-      setStage("syncing");
-      const result = await api.sync();
       await onSessionRefresh();
-      notify(
-        `配置已保存，已同步 ${result.ideas} 条产品需求、${result.items} 个工作项`,
-        "success",
-      );
-      navigate("/board");
+      setStage("syncing");
+      const job = await startRefreshAndWait();
+      if (!job) {
+        setFormError(
+          "配置已保存，刷新任务仍在进行中。可在右侧「数据缓存」查看进度，完成后所有页面会自动更新。",
+        );
+        return;
+      }
+      if (job.status === "succeeded") {
+        navigate("/board");
+      } else {
+        await onSessionRefresh();
+        setFormError(
+          `配置已保存，但首次同步失败：${job.error?.message || "请稍后重试。"} 可在右侧「数据缓存」中点击「立即同步」。`,
+        );
+      }
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
         onSessionExpired(err.message);
@@ -483,21 +498,7 @@ export function SettingsPage({
   };
 
   const manualSync = async () => {
-    if (manualSyncing || stage !== "idle") return;
-    setManualSyncing(true);
-    try {
-      const result = await api.sync();
-      await onSessionRefresh();
-      notify(`已同步 ${result.ideas} 条产品需求、${result.items} 个工作项`, "success");
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
-        onSessionExpired(err.message);
-      } else {
-        notify(errorMessage(err, "同步失败，请稍后重试。"), "error");
-      }
-    } finally {
-      setManualSyncing(false);
-    }
+    await startRefresh();
   };
 
   if (loading) {
@@ -553,7 +554,8 @@ export function SettingsPage({
   const workspace = session.workspace;
   const hasSavedSettings = workspace.has_settings;
   const isFirstSetup = !hasSavedSettings && !savedOnce;
-  const busy = stage !== "idle" || manualSyncing;
+  const syncBusy = refreshStarting || Boolean(refreshJob);
+  const busy = stage !== "idle" || syncBusy;
   const stageLabel =
     stage === "saving" ? "正在保存配置…" : stage === "syncing" ? "正在同步 PingCode 数据…" : "保存并同步";
   const selectedChildProjects = childIds
@@ -977,8 +979,8 @@ export function SettingsPage({
                   onClick={() => void manualSync()}
                   disabled={busy}
                 >
-                  <RefreshCw size={15} className={manualSyncing ? "spin" : undefined} aria-hidden="true" />
-                  {manualSyncing ? "同步中…" : "立即同步"}
+                  <RefreshCw size={15} className={syncBusy ? "spin" : undefined} aria-hidden="true" />
+                  {refreshJob ? `同步中 ${refreshJob.progress}%` : refreshStarting ? "提交中…" : "立即同步"}
                 </button>
               ) : (
                 <p className="aside-note">保存配置后会自动首次同步。</p>

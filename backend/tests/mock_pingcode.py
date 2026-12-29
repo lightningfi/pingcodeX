@@ -7,6 +7,8 @@ It is intentionally not part of the production package. Run with:
 
 from __future__ import annotations
 
+import asyncio
+import os
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -25,6 +27,23 @@ from app.demo_data import build_demo  # noqa: E402
 TOKEN = "pc-test-token"
 DATA = build_demo(datetime.now(ZoneInfo("Asia/Shanghai")).date())
 app = FastAPI(title="Mock PingCode Open API v2")
+_TEST_DELAY_MS = int(os.environ.get("MOCK_PINGCODE_DELAY_MS", "0"))
+
+
+@app.middleware("http")
+async def _test_delay(request, call_next):
+    # Test-only: lets the browser acceptance harness hold a refresh job open
+    # long enough to observe the shared progress strip and queue coalescing.
+    if _TEST_DELAY_MS > 0 and request.url.path.startswith("/v2/"):
+        await asyncio.sleep(_TEST_DELAY_MS / 1000)
+    return await call_next(request)
+
+
+@app.post("/__test/delay")
+def set_test_delay(ms: int = Query(ge=0, le=5000)) -> dict[str, int]:
+    global _TEST_DELAY_MS
+    _TEST_DELAY_MS = ms
+    return {"delay_ms": _TEST_DELAY_MS}
 
 
 def _authorized(authorization: str | None) -> bool:
@@ -105,7 +124,15 @@ def workitems(
 ) -> Any:
     if not _authorized(authorization):
         return _unauthorized()
-    values = [item for item in DATA["workitems"] if item["project"]["id"] == project_id]
+    values = [
+        {
+            **item,
+            "html_url": item.get("html_url")
+            or f"https://open.pingcode.com/pjm/workitems/{item['id']}",
+        }
+        for item in DATA["workitems"]
+        if item["project"]["id"] == project_id
+    ]
     return _paged(values, page_index, page_size, cap=17)
 
 
@@ -142,7 +169,15 @@ def ship_ideas(
 ) -> Any:
     if not _authorized(authorization):
         return _unauthorized()
-    values = [item for item in DATA["ship_ideas"] if item["product"]["id"] == product_id]
+    values = [
+        {
+            **item,
+            "html_url": item.get("html_url")
+            or f"https://open.pingcode.com/ship/ideas/{item['id']}",
+        }
+        for item in DATA["ship_ideas"]
+        if item["product"]["id"] == product_id
+    ]
     return _paged(values, page_index, page_size, cap=2)
 
 

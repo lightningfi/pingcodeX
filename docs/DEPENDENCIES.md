@@ -7,7 +7,7 @@
 - 前端：`frontend/package.json` 声明直接依赖，`frontend/package-lock.json` 锁定 119 条（含 esbuild/rollup 的各平台可选二进制；实际 Linux/Windows 安装只落盘当前平台所需包）。
 - 可读完整列表：`docs/python-packages.txt`、`docs/npm-packages.txt`。
 
-> 版本核对日期：2026-12-26。所有 pip/npm 依赖均来自公开包仓库并已收集到 `vendor/`；生产运行时不需要任何公网访问，也不需要 Node.js。
+> 版本核对日期：2026-12-28。Python 依赖来自公开包仓库并已收集到 `vendor/`；前端生产构建及其自托管字体静态资源已随 `frontend/dist` 提供，生产运行不需要公网访问，也不需要 Node.js。新增 `@excalidraw/excalidraw@0.18.1` 用于构建前端（npm 版本锁定见 `frontend/package-lock.json`）；离线发布包直接使用已构建的 `dist`，运行时不依赖 npm/Node。页面验收确认访问白板时零外部请求（字体也来自自托管目录）。
 
 ## 1. 后端 Python 直接依赖（Python 3.11）
 
@@ -24,7 +24,7 @@
 
 | 依赖 | 固定版本 | 用途 |
 | --- | --- | --- |
-| `pytest` | 9.2.0 | 50 个后端单元/接口测试 |
+| `pytest` | 9.2.0 | 56 个后端单元/接口测试 |
 
 ### 运行时传递依赖（完整 22 个）
 
@@ -59,7 +59,7 @@
 
 ## 2. 前端直接依赖（Vite + React + TypeScript）
 
-### 运行时（打进生产 JS，实际为 9 个包）
+### 运行时（打入生产 JS；Excalidraw 相关依赖仅在 /whiteboard 懒加载）
 
 | 依赖 | 固定版本 | 用途 |
 | --- | --- | --- |
@@ -67,8 +67,9 @@
 | `react-dom` | 18.3.1 | DOM 渲染 |
 | `react-router-dom` | 6.30.6 | 客户端路由、URL 查询参数、404/跳转 |
 | `lucide-react` | 0.468.0 | 本地打包的 SVG 图标（无外部图标字体） |
+| `@excalidraw/excalidraw` | 0.18.1 | MIT；Excalidraw 画布与场景工具。仅在 `/whiteboard` 路由懒加载（含 Mermaid/KaTeX 等按需子块）；字体 234 个文件（约 12.5 MB）复制到 `frontend/public/excalidraw-assets/fonts` 自托管，未使用 CDN |
 
-运行时传递包：`react-router@6.30.6`、`@remix-run/router@1.23.4`、`scheduler@0.23.2`、`js-tokens@4.0.0`、`loose-envify@1.4.0`，合计 9 个。
+基础运行时传递包：`react-router@6.30.6`、`@remix-run/router@1.23.4`、`scheduler@0.23.2`、`js-tokens@4.0.0`、`loose-envify@1.4.0`；Excalidraw 0.18.1 还带来一组**懒加载**的前端传递依赖（如 Mermaid、KaTeX、cytoscape 等，完整解析见 `frontend/package-lock.json`）。主入口 chunk 仍约 331.75 kB（gzip 102.54 kB）；白板入口与大型依赖拆分为独立静态 chunk，首次进入 `/whiteboard` 时按需加载。
 
 ### 构建/开发依赖
 

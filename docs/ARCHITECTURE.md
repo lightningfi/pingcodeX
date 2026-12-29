@@ -38,9 +38,9 @@ Traceboard 是一个单进程 FastAPI 应用，生产环境同时提供：
 - 计划会现场反复筛选/切换视图需要毫秒级响应；每次重新拉取数百条工作项既慢又消耗限流配额。
 - PingCode 对公有云有企业 RPM 和按路由 RPS 限流，私有部署默认也有每人每分钟上限。因此 Traceboard 采用：
   - `/api/catalog`：读取项目、各项目可用工作项类型与产品管理中的产品列表，存入 SQLite 目录缓存（默认 5 分钟；`refresh=true` 强制刷新）。
-  - `/api/sync`：读取已配置产品下的工单与产品需求、每条需求的工单/工作项原生关联，以及研发项目与交付项目的全部工作项；同一时间同一工作区只允许一个同步任务（`asyncio.Lock`）。
-  - 所有远程读取都成功后才开始写入缓存；项目工作项与产品管理数据分别用短事务替换，任一步失败不会先清空工作项。若任一远程请求失败（网络、401、403、429 重试耗尽等），旧缓存与旧同步标记保持不变。
-  - 看板只读缓存，不直连 PingCode。项目列表、角色映射或工作项在同步后变化时点击“刷新数据”。
+  - `/api/sync/jobs`：读取已配置产品下的工单与产品需求、每条需求的工单/工作项原生关联，以及研发项目与交付项目的全部工作项。`RefreshJobManager` 为每个工作区维护**单任务槽**（活动任务 + 最近结束任务，`asyncio.Lock` 保护创建）；任务进行中再次触发返回同一 job（`reused:true`），不排队第二个任务。`GET /api/sync/status` 暴露 `active/last` 进度；旧接口 `POST /api/sync` 保留为同步等待同一个任务的兼容入口。
+  - 所有远程读取都在内存中完成，读取期间**不写数据库**，旧缓存继续可读；读取成功后 `db.commit_refresh_snapshot` 在**一个 SQLite 事务**里同时替换工作项、产品需求/工单/关系与 `synced_at`。任一步失败（网络、401、403、429 重试耗尽、本地异常）整个事务不提交，旧缓存与旧同步标记保持不变。
+  - 看板只读缓存，不直连 PingCode。项目列表、角色映射或工作项在同步后变化时点击“刷新数据”；任一用户创建的刷新任务完成后，所有打开的前端都会收到完成事件并重新读取当前页数据。
   - 页面明确显示上次同步时间；不会伪装成实时数据。
 
 ## 3. 后端模块
@@ -129,10 +129,10 @@ links(
 )
 ```
 
-- SQLite 使用 WAL 与 `busy_timeout=30000`；每个操作打开短连接，进程内用 `RLock` 串行化写入。生产按单 worker 运行，避免多进程写竞争和内存限流锁失效。
+- SQLite 使用 WAL 与 `busy_timeout=30000`；每个操作打开短连接，进程内用 `RLock` 串行化写入。生产按单 worker 运行，避免多进程写竞争；`RefreshJobManager` 的单任务槽和进度/完成通知保存在进程内存中，同样依赖单 worker（多 worker 需改为共享队列/状态存储）。
 - 保存工作区配置（`PUT /api/settings`）会把 `synced_at` 置空，强制在进入看板前执行一次同步，避免新旧配置与旧缓存混用。
-- 产品目录（`ship_products`）随 `/api/catalog` 缓存；工单、产品需求与归一化后的原生关联（`ship_tickets` / `ship_ideas` / `ship_relations`）随 `/api/sync` 替换，只有当前所选产品的数据会缓存。
-- 同步失败不会覆盖上一次成功缓存。
+- 产品目录（`ship_products`）随 `/api/catalog` 缓存；工单、产品需求与归一化后的原生关联（`ship_tickets` / `ship_ideas` / `ship_relations`）在刷新任务成功结束时随工作项一起由 `commit_refresh_snapshot` 原子替换，只有当前所选产品的数据会缓存。
+- 刷新任务运行中或失败时不会覆盖上一次成功缓存；失败返回/记录安全错误，任务槽释放后可再次触发。
 - 关联记录保留 `created_by_name` 用于展示；`created_by_id` 当前仅存储不展示。
 - 删除工作项缓存不会级联删除关联；关联端点会标注失效，用户可手动清理。这样可避免一次暂时性的权限/分页问题导致人工维护的映射丢失。
 
@@ -233,18 +233,24 @@ links(
 - **规划口径分离**：季度按日期窗口纳入完整追溯链，检查基础问题与拆分闭环（直接子项预估汇总，不设产品目标工时）；Sprint 只纳入承诺项，检查任务窗口与成员负荷。设置以 `capacity_*` / `estimate_under_percent` 保存在 `WorkspaceSettings`（本地 JSON），默认 8h、5 天、90%、100%、95%。
 - **问题行整行着色 + 问题负责人快筛**：`PlanNode.issues` 中有 error 的行用强红底、仅 warning 的行用暖红底；有问题的根分组标题同样着色。`BoardPage` 从当前检查类别的受影响节点集合按负责人去重计数，生成“问题负责人”条；点击负责人条或问题行内的负责人按钮会设置负责人筛选并打开“只看问题项”，`predicate` 同时要求节点有 issue；`issues-only-toggle` 可单独关闭问题项限制。
 - **团队计划原有成员泳道视图（现为 Plan 个人视图 + Sprint）**：`TeamPlanPage` 复用 `/api/board` 缓存响应，在客户端把工作项展平并按负责人分组。Plan 个人视图：季度按周分列，显示日期与季度相交的工作项（开始/截止日绘制条带）；默认在“当前季度 / 下一季度”中选择排期条更多的一个（真实 RND 为 2027 Q1，demo 为 2026 Q4）。Sprint 视图：只取 `sprint.id` 属于该窗口的工作项，按天分列；承诺但日期在窗口外的条目显式显示“日期不在窗口内”。成员聚焦、搜索、“只看问题项”和列出泳道状态为客户端状态，`?view=&period=&person=` 写入地址栏便于分享；不触发新的后端写操作。
-- **团队计划 Plan 团队视图（紧凑需求排期总览，2026-12-27）**：仅客户端从季度 board 计算，不改后端规则。`analyzeTeamRoot` 对每条产品需求汇总子项：错误数、季度外子项、RND 特性数、`min(feature.start)`、`max(feature.due)`；`eligible = 无错误 && 无季度外子项 && 至少有特性`（提醒不阻止）。成员色由稳定的成员 ID 哈希 + 无冲突调色板生成；成员筛选状态为 `focusMember` + `hiddenMembers`。`TeamQuarterOverview` 每个需求先渲染一条绿色派生跨度条，再按树序把特性 / 故事 / 任务各渲染成一条独立横条（`barGeometryForItem` 取 start–due 跨度，只有单边日期时退化为最小宽度时间点）。条内仅渲染「编号 + 名称」，由 flex + `text-overflow: ellipsis` 按条宽截断。行末 44px 展开列由 `expandedRows` 控制，展开时渲染 `TeamBarDetail` 内嵌面板；需求行末的同一位箭头由 `collapsedGroups` 控制收起整组。时间轴覆盖展示需求的实际跨度（可超出所选季度首尾，如真实 2027 Q1 从 2026-12-14 开始）。成员筛选直接过滤条行（不匹配成员的行不渲染），并在需求行显示被隐藏行数；需求条与派生跨度不变。所有 `.team-bar*` 规则都限定在 `.team-bars-timeline` 容器内，避免与个人视图沿用的 `.team-bar` 标记类冲突。门槛卡压缩为一行原因摘要，跳转 `/board?...&focus=<id>`；`BoardPage` 读取 `focus` 后滚动并添加 `branch-focus-target` 高亮。现有成员泳道为 `planMode=personal` 分支，原 URL/筛选行为不变。
+- **团队计划 Plan 团队视图（逐条排期总览，2026-12-28）**：仅客户端从季度 board 计算，不改后端规则。`analyzeTeamRoot` 对每条产品需求汇总子项：错误数、季度外子项、RND 特性数、`min(feature.start)`、`max(feature.due)`；`eligible = 无错误 && 无季度外子项 && 至少有特性`（提醒不阻止）。成员色由稳定的成员 ID 哈希 + 无冲突调色板生成；成员筛选状态为 `focusMember` + `hiddenMembers`。`TeamQuarterOverview` 每个需求先渲染一条绿色派生跨度条，再按树序把特性 / 故事 / 任务各渲染成一条独立横条（`barGeometryForItem` 取 start–due 跨度，只有单边日期时退化为最小宽度时间点）。条内渲染「负责人头像 + 编号 + 名称」：新增 `TeamBarAvatar` 子组件，取 `assignee.initials` 与个人色（任务条因整条已是个人色，头像用白底 + 个人色字；未分配灰色“？”），头像同时带负责人 title 与 `team-bar-avatar-<key>` testid；其后文字由 flex + `text-overflow: ellipsis` 按条宽截断。行末 44px 展开列由 `expandedRows` 控制，展开时渲染 `TeamBarDetail` 内嵌面板；需求行末的同一位箭头由 `collapsedGroups` 控制收起整组。时间轴覆盖展示需求的实际跨度（可超出所选季度首尾，如真实 2027 Q1 从 2026-12-14 开始）。成员筛选直接过滤条行（不匹配成员的行不渲染），并在需求行显示被隐藏行数；需求条与派生跨度不变。所有 `.team-bar*` 规则都限定在 `.team-bars-timeline` 容器内，避免与个人视图沿用的 `.team-bar` 标记类冲突。门槛卡压缩为一行原因摘要，跳转 `/board?...&focus=<id>`；`BoardPage` 读取 `focus` 后滚动并添加 `branch-focus-target` 高亮。现有成员泳道为 `planMode=personal` 分支，原 URL/筛选行为不变。
 - **折叠状态独立于筛选**：筛选时自动展开匹配路径，清除筛选后恢复用户原来的展开/折叠状态（“展开全部/收起全部”会更新状态）。
 - **URL 可分享**：`?view=quarter&period=2026-Q4` 或 `?view=sprint&period=sprint:...`；首次默认周期在响应后通过 `history.replaceState` 写回。
 - **无状态管理库**：页面级 `useState/useEffect` + `api` 封装足够，减少离线依赖。
+- **共享刷新任务前端（2026-12-28）**：`RefreshSyncProvider` 挂在已认证路由外层，统一轮询 `GET /api/sync/status`（约 1.2s；隐藏标签页暂停，聚焦/可见时立即检查），以 `last.id` 去重，首次加载只建立基线。任一任务成功完成后，provider 调用全局 toast、刷新 session，并递增 `dataRevision`；`BoardPage` / `TeamPlanPage` / `LinksPage` 在 revision 变化时静默重读各自数据，保留搜索/筛选/展开等本地状态（不做整页 reload）。`RefreshProgressStrip` 在 `AppShell` 顶部固定显示当前任务的百分比、阶段与发起人；所有页面（包括未发起者）看到同一进度。发起按钮走 `startRefresh()`，SettingsPage 的「保存并同步」走 `startRefreshAndWait()` 以便成功后再跳转；失败时只提示错误、不重载旧数据。
+- **规划白板 P0（Excalidraw，2026-12-28）**：新路由 `/whiteboard` 通过 `React.lazy` 懒加载 `WhiteboardPage`，避免 Excalidraw/KaTeX/Mermaid 依赖进入原主包首屏（主 JS 约 331.75 kB gzip 102.54 kB，CSS 约 120.48 kB；白板相关 chunk 与 234 个字体在访问路由时加载）。后端 `whiteboards` 表（每工作区一行：`title/scene_json/version/updated_at/updated_by_*`）和 `GET/PUT /api/whiteboard`：`db.save_whiteboard` 在同一个 `RLock` + SQLite 事务中比较 `base_version`、插入/更新并返回新版本，冲突返回 `None` → `409 WHITEBOARD_VERSION_CONFLICT`；`scene.elements` ≤15000、scene ≤16MB。前端用 `convertToExcalidrawElements` 把看板缓存里的 `PlanNode` 组装成动态高度的原生元素组（背景矩形 + 角色色条 + 编号/角色/标题/负责人/排期 Text；需求卡追加所有直接特性的 `key 标题 · 负责人 · 预估` 行和特性预估合计；故事卡追加递归子任务的同样行、故事预估与子任务合计；特性/任务卡显示预估），`groupIds` 成组，`customData.traceboard` 保存 `{kind:"pingcode-workitem",itemId,key,title,role,htmlUrl}`；背景元素写入 Excalidraw `link=html_url`。**卡片短按**由画布壳层 pointerdown/up 判定（左键、目标为交互 canvas、位移≤6px、≤800ms），读取 `api.getAppState().selectedElementIds` 找到卡片组后用 `window.open(htmlUrl, "_blank", "noopener,noreferrer")` 新标签打开 PingCode；拖动超过阈值不触发，工具栏/属性面板/空白不触发；选中卡片左栏同时提供「在 PingCode 打开 ↗」与「查看工作项详情」（打开现有 `NodeInspector`）。场景自动保存约 1.1s 防抖，标题编辑也纳入保存；`onChange` 只在 `getSceneVersion` 变化时调度，第一次挂载事件作为基线；新增卡片时以 `appState.selectedElementIds` 选中；Scrum 四列模板插入元素数组**前部**作为背景并 `scrollToContent(fitToContent)`；冲突条提供「加载最新（放弃本地）」或显式「覆盖最新版本」。E2E 安全边界：`/whiteboard` 不调用任何远端；Excalidraw 字体用 `window.EXCALIDRAW_ASSET_PATH` 自托管；由于 CSP 禁止内联脚本，`frontend/public/excalidraw-asset-path.js` 作为外部自托管脚本在主模块前加载（设置路径并把 esm.sh 的 FontFace/fetch 回退重写到 `/excalidraw-assets/`）。**P0 是共享保存而非实时协作**（无 room/Socket.IO/光标/广播），也没有写回状态。
 
 ## 9. 测试策略
 
 - **纯函数测试**（`tests/test_planning.py`，14 个）：角色、包含关系、共享故事去重、周期纳入闭包、全部追溯缺口、Sprint 分组、演示快照，以及**季度拆分闭环/阈值**与 **Sprint 承诺范围/任务窗口/负荷标准**。使用手工最小数据，避免依赖演示样例掩盖逻辑错误。
 - **客户端测试**（`tests/test_pingcode_client.py`）：使用 `httpx.MockTransport` 验证 Bearer、路径前缀、分页、429、401/403、错误结构和网络异常，不需要真实令牌。
-- **API 测试**（`tests/test_api.py`，15 个）：会话、Cookie、CSRF、目录、设置校验（含规划标准往返与非法阈值 422）、同步状态机、关联 CRUD、智能候选、搜索、CSV、退出；并用进程内 `FakePingCodeClient` 走通真实 PAT 登录→目录→设置→同步→关联全流程。全套后端共 **50 passed**。
+- **API 测试**（`tests/test_api.py`，16 个）：会话、Cookie、CSRF、目录、设置校验（含规划标准往返与非法阈值 422）、同步状态机、刷新作业端点（进度/重用）、关联 CRUD、智能候选、搜索、CSV、退出；并用进程内 `FakePingCodeClient` 走通真实 PAT 登录→目录→设置→同步→关联全流程。
+- **刷新作业单元测试**（`tests/test_refresh_jobs.py`，2 个）：用可控 runner 验证单任务槽合并、进度/发起人、成功结果、失败安全错误与任务槽释放。
+- **白板 API 测试**（`tests/test_whiteboard.py`，3 个）：未登录/CSRF 拒绝、空白板、首次保存 v1、共享读取、v2 更新、旧 `base_version` 冲突且不覆盖、非法 scene/空标题 422。全套后端共 **56 passed**。
 - **浏览器验收**（`tests/run_e2e.mjs`）：独立端口启动真实后端 + `mock_pingcode.py`（返回小分页以实际走分页逻辑），使用 Edge/Chromium 对生产构建做真实交互；检查 console/page error、失败请求与外部请求并保存截图/JSON 报告。模拟上游包含 Ship 产品、工单、产品需求与原生关系端点。
-- **浏览器与真实缓存验证（2026-12-27）**：E2E 15/15 覆盖季度拆分闭环、Sprint 承诺范围/成员负荷、标准设置保存后的容量变化、**团队计划 Plan 团队视图门槛卡与个人视图切换**；真实缓存检查覆盖季度交付闭环（Q1 计数 1/1/1/13/3）、Sprint 承诺范围/负荷、**Plan 紧凑需求排期总览（2 个需求行：2 需求条 / 4 特性条 / 8 故事点 / 16 任务点 / 4 个提醒标记；4 条门槛原因；派生跨度；4 个成员 chip；只看/屏蔽；悬停 title 与点击详情；跳转定位 `focus` 分支）** 与个人视图（84 项/6 泳道）；截图 28–32 为团队计划证据，不写真实 PingCode。
+- **浏览器与真实缓存验证（2026-12-28）**：E2E 15/15 覆盖季度拆分闭环、Sprint 承诺范围/成员负荷、标准设置保存后的容量变化、**团队计划 Plan 团队视图门槛卡与个人视图切换**；真实缓存检查覆盖季度交付闭环（Q1 计数 1/1/1/13/3）、Sprint 承诺范围/负荷、**Plan 逐条排期总览（2 个需求组：2 需求条 / 4 特性条 / 8 故事条 / 16 任务条；每条带负责人头像，共 30 个；4 个提醒条；4 条门槛原因；派生跨度；4 个成员 chip；只看/屏蔽；悬停 title、点击详情与行末箭头内嵌详情；跳转定位 `focus` 分支）** 与个人视图（84 项/6 泳道）；截图 28–32 为团队计划证据，不写真实 PingCode。
+- **多人刷新队列验证**（`qa/refresh_queue_check.py` + `.mjs`）：独立临时数据目录启动 mock PingCode（800ms 延迟）+ 后端，两个独立浏览器上下文各登录同一 workspace。A 点刷新后 B 看到同一进度条，旧看板与搜索词保留；B 的 `POST /api/sync/jobs` 返回 `reused:true` 同 job id；完成后 A/B 自动请求新 board（`synced_at` 前进）且搜索词仍在，B 收到完成 toast；证据截图 33（进度）、34（完成）。另有 `tests/test_refresh_jobs.py` 与接口测试覆盖合并/失败/任务槽释放。
+- **规划白板浏览器验证**（`qa/whiteboard_check.py` + `.mjs`）：启动临时 mock PingCode 与临时后端，浏览器配置真实 PAT 风格的 mock 工作区（mock 给工作项和产品需求注入绝对 `html_url`），Edge 打开 `/whiteboard`；断言 Excalidraw 挂载、侧栏 50 个工作项；添加 `NOVA-101` 后生成 10 个同组元素并自动保存，卡文本含「特性 3 项 · 特性预估合计 48h」及 3 条 `特性key/负责人/预估` 行；添加故事 `ATLAS-302` 后文本含「工时：故事 12h · 子任务合计 12h」及 3 条 `任务key/负责人/预估` 行；断言背景元素 `link` 与 `customData.htmlUrl` 等于 API 的 `html_url`，左栏 anchor href 一致；按 scene/appState 计算卡片屏幕坐标，真实鼠标短按卡片，拦截 `https://open.pingcode.com/**` 为本地 stub 后断言新标签页 URL 以该 `html_url` 开头（随后关闭）；自动选中后详情按钮打开 `NodeInspector`；模板自动保存四列；外部 PUT 模拟另一用户保存后，本页再次编辑触发 409 冲突条并成功加载最新版本、保留本页新卡被丢弃的正确状态；硬刷新后 `NOVA-101`/`ATLAS-302` 仍标记“已在白板”；页面零外部请求（Excalidraw 字体回退被本地 bootstrap 重写），自托管字体探针 200；截图 35（需求/故事展开卡片 + 四列）、36（冲突条 + 左栏 PingCode 打开按钮）。
 - **真实环境验收**（`qa/seed_real_env.py`、`qa/configure_real_workspace.py`、`qa/run_real_ui_check.py`、`qa/real_cache_ui_check.py`）：在用户授权的真实 PingCode 租户中，用 Ship 产品「Acme 客户服务云」承载工单→产品需求，用用户创建的 **Acme 研发平台**（RND）承载特性、**Acme 交付平台**（DLV）承载用户故事与任务；创建 6 人团队、11 条工单→需求关联、11 条需求→特性关联与 24 条本地交付关联，然后用 Edge 对真实季度整体交付、Sprint 承诺排期/负荷、详情、关联页、设置与 CSV 导出做只读核对。真实数据故意保留基础问题与本次发现的拆分/排期问题，便于验证检查能力；最新轮使用真实缓存副本，因个人 PAT 会话已退出。
 - 自动化单元测试与 `tests/run_e2e.mjs` 不使用真实公司数据；演示数据全部为虚构。真实环境验收只使用用户授权的测试产品与项目；第一轮 scratch 项目已清空并标记“可删除”，详见 ACCEPTANCE。
 

@@ -121,6 +121,15 @@ class Database:
                     ON ship_ideas(workspace_key, product_id);
                 CREATE INDEX IF NOT EXISTS idx_ship_relations_product
                     ON ship_relations(workspace_key, product_id);
+                CREATE TABLE IF NOT EXISTS whiteboards (
+                    workspace_key TEXT PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    scene_json TEXT NOT NULL,
+                    version INTEGER NOT NULL,
+                    updated_at REAL NOT NULL,
+                    updated_by_id TEXT NOT NULL DEFAULT '',
+                    updated_by_name TEXT NOT NULL DEFAULT ''
+                );
                 """
             )
 
@@ -260,6 +269,107 @@ class Database:
         return projects
 
     # ------------------------------------------------------------------ workitems
+    def commit_refresh_snapshot(
+        self,
+        workspace_key: str,
+        project_ids: list[str],
+        items: list[dict[str, Any]],
+        product_id: str | None,
+        ship_tickets: list[dict[str, Any]],
+        ship_ideas: list[dict[str, Any]],
+        ship_relations: list[dict[str, Any]],
+        now: float | None = None,
+    ) -> None:
+        """Publish a complete refresh in one SQLite transaction.
+
+        Readers keep seeing the previous rows until COMMIT; a failure anywhere
+        in this method rolls back every table, including the sync metadata.
+        """
+
+        now = now if now is not None else time.time()
+        self.ensure_workspace(workspace_key, now)
+        with self._lock, self._connect() as conn:
+            if project_ids:
+                placeholders = ",".join("?" for _ in project_ids)
+                conn.execute(
+                    f"DELETE FROM workitems WHERE workspace_key = ? AND project_id IN ({placeholders})",
+                    [workspace_key, *project_ids],
+                )
+            else:
+                conn.execute("DELETE FROM workitems WHERE workspace_key = ?", (workspace_key,))
+            conn.executemany(
+                "INSERT INTO workitems(workspace_key, project_id, workitem_id, payload, updated_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                [
+                    (
+                        workspace_key,
+                        str(item.get("project", {}).get("id") or item.get("project_id") or ""),
+                        str(item["id"]),
+                        json.dumps(item, ensure_ascii=False),
+                        now,
+                    )
+                    for item in items
+                ],
+            )
+            if product_id:
+                for table in ("ship_tickets", "ship_ideas", "ship_relations"):
+                    conn.execute(f"DELETE FROM {table} WHERE workspace_key = ?", (workspace_key,))
+                conn.executemany(
+                    "INSERT INTO ship_tickets(workspace_key, product_id, ticket_id, payload, fetched_at) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    [
+                        (
+                            workspace_key,
+                            product_id,
+                            str(ticket["id"]),
+                            json.dumps(ticket, ensure_ascii=False),
+                            now,
+                        )
+                        for ticket in ship_tickets
+                        if isinstance(ticket, dict) and ticket.get("id")
+                    ],
+                )
+                conn.executemany(
+                    "INSERT INTO ship_ideas(workspace_key, product_id, idea_id, payload, fetched_at) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    [
+                        (
+                            workspace_key,
+                            product_id,
+                            str(idea["id"]),
+                            json.dumps(idea, ensure_ascii=False),
+                            now,
+                        )
+                        for idea in ship_ideas
+                        if isinstance(idea, dict) and idea.get("id")
+                    ],
+                )
+                conn.executemany(
+                    "INSERT OR REPLACE INTO ship_relations(workspace_key, product_id, relation_id, "
+                    "principal_type, principal_id, target_type, target_id, payload, fetched_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    [
+                        (
+                            workspace_key,
+                            product_id,
+                            str(relation.get("relation_id") or relation.get("id") or ""),
+                            str(relation.get("principal_type") or ""),
+                            str(relation.get("principal_id") or ""),
+                            str(relation.get("target_type") or ""),
+                            str(relation.get("target_id") or ""),
+                            json.dumps(relation.get("payload", relation), ensure_ascii=False),
+                            now,
+                        )
+                        for relation in ship_relations
+                        if relation.get("relation_id") or relation.get("id")
+                    ],
+                )
+            conn.execute(
+                "UPDATE workspaces SET synced_at = ?, synced_projects = ?, "
+                "synced_items = ?, updated_at = ? WHERE workspace_key = ?",
+                (now, len(project_ids), len(items), now, workspace_key),
+            )
+
     def replace_workitems(
         self,
         workspace_key: str,
@@ -509,6 +619,77 @@ class Database:
             ],
         }
 
+    # --------------------------------------------------------------- whiteboard
+    @staticmethod
+    def _whiteboard_public(row: sqlite3.Row | None) -> dict[str, Any] | None:
+        if row is None:
+            return None
+        try:
+            scene = json.loads(row["scene_json"])
+        except (TypeError, json.JSONDecodeError):
+            scene = {"type": "excalidraw", "version": 2, "elements": [], "appState": {}, "files": {}}
+        return {
+            "title": row["title"],
+            "scene": scene,
+            "version": int(row["version"]),
+            "updated_at": row["updated_at"],
+            "updated_by_id": row["updated_by_id"],
+            "updated_by_name": row["updated_by_name"],
+        }
+
+    def get_whiteboard(self, workspace_key: str) -> dict[str, Any] | None:
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM whiteboards WHERE workspace_key = ?",
+                (workspace_key,),
+            ).fetchone()
+        return self._whiteboard_public(row)
+
+    def save_whiteboard(
+        self,
+        workspace_key: str,
+        title: str,
+        scene: dict[str, Any],
+        base_version: int,
+        updated_by_id: str,
+        updated_by_name: str,
+        now: float | None = None,
+    ) -> dict[str, Any] | None:
+        """Compare-and-swap one shared board; None means a version conflict."""
+        now = now if now is not None else time.time()
+        self.ensure_workspace(workspace_key, now)
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT version FROM whiteboards WHERE workspace_key = ?",
+                (workspace_key,),
+            ).fetchone()
+            current_version = int(row["version"]) if row else 0
+            if int(base_version) != current_version:
+                return None
+            new_version = current_version + 1
+            conn.execute(
+                "INSERT INTO whiteboards(workspace_key, title, scene_json, version, updated_at, "
+                "updated_by_id, updated_by_name) VALUES (?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(workspace_key) DO UPDATE SET title = excluded.title, "
+                "scene_json = excluded.scene_json, version = excluded.version, "
+                "updated_at = excluded.updated_at, updated_by_id = excluded.updated_by_id, "
+                "updated_by_name = excluded.updated_by_name",
+                (
+                    workspace_key,
+                    title,
+                    json.dumps(scene, ensure_ascii=False, separators=(",", ":")),
+                    new_version,
+                    now,
+                    updated_by_id,
+                    updated_by_name,
+                ),
+            )
+            saved = conn.execute(
+                "SELECT * FROM whiteboards WHERE workspace_key = ?",
+                (workspace_key,),
+            ).fetchone()
+        return self._whiteboard_public(saved)
+
     # ------------------------------------------------------------------ demo reset
     def reset_workspace(self, workspace_key: str) -> None:
         with self._lock, self._connect() as conn:
@@ -521,5 +702,6 @@ class Database:
                 "ship_tickets",
                 "ship_ideas",
                 "ship_relations",
+                "whiteboards",
             ):
                 conn.execute(f"DELETE FROM {table} WHERE workspace_key = ?", (workspace_key,))

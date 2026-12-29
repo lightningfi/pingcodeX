@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -94,6 +94,23 @@ class WorkspaceSettings(BaseModel):
 class LinkCreate(BaseModel):
     feature_id: str = Field(min_length=1, max_length=128)
     story_id: str = Field(min_length=1, max_length=128)
+
+
+class WhiteboardSave(BaseModel):
+    """Shared Excalidraw scene snapshot (single board per workspace, P0)."""
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    title: str = Field(default="Scrum 规划白板", min_length=1, max_length=80)
+    scene: dict[str, Any]
+    base_version: int = Field(default=0, ge=0)
+
+    @field_validator("title")
+    @classmethod
+    def _non_empty_title(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("白板标题不能为空")
+        return value.strip()
 
 
 BoardView = Literal["quarter", "sprint"]

@@ -8023,6 +8023,543 @@ a.source-ticket-chip:hover {
 }
 
 /* ==========================================================================
+   GLOBAL REFRESH PROGRESS · one shared job, visible to every open frontend
+   ========================================================================== */
+
+.refresh-progress-strip {
+  position: sticky;
+  top: 60px;
+  z-index: 70;
+  border-bottom: 1px solid #d3e3d9;
+  background: linear-gradient(90deg, #eaf5ef, #f7fbf9);
+  color: #244f40;
+  box-shadow: 0 2px 8px rgba(31, 74, 59, 0.08);
+}
+
+.refresh-progress-inner {
+  display: flex;
+  width: 100%;
+  max-width: 1560px;
+  align-items: center;
+  gap: 18px;
+  margin: 0 auto;
+  padding: 7px 34px;
+}
+
+.refresh-progress-copy {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 360px;
+  align-items: center;
+  gap: 8px;
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+.refresh-progress-copy strong {
+  flex-shrink: 0;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.refresh-progress-phase {
+  min-width: 0;
+  overflow: hidden;
+  color: #56756a;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.refresh-progress-track {
+  display: block;
+  min-width: 140px;
+  max-width: 320px;
+  height: 6px;
+  flex: 0 1 320px;
+  overflow: hidden;
+  border-radius: 99px;
+  background: #d3e5dc;
+}
+
+.refresh-progress-fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #2f7560, #63a68e);
+  transition: width 0.25s ease;
+}
+
+@media (max-width: 720px) {
+  .refresh-progress-inner {
+    flex-wrap: wrap;
+    gap: 6px 12px;
+    padding: 7px 18px;
+  }
+
+  .refresh-progress-copy {
+    flex-basis: 100%;
+  }
+
+  .refresh-progress-track {
+    max-width: none;
+    flex: 1 1 100%;
+  }
+}
+
+/* ==========================================================================
+   PLANNING WHITEBOARD · self-hosted Excalidraw + PingCode work-item cards (P0)
+   ========================================================================== */
+
+.whiteboard-page {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+}
+
+.whiteboard-head {
+  align-items: flex-start;
+  gap: 18px;
+  margin-bottom: 14px;
+}
+
+.whiteboard-head p {
+  max-width: 860px;
+}
+
+.whiteboard-actions {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.whiteboard-workspace {
+  display: grid;
+  grid-template-columns: 322px minmax(0, 1fr);
+  align-items: stretch;
+  gap: 16px;
+  min-width: 0;
+}
+
+.whiteboard-sidebar {
+  display: flex;
+  height: calc(100vh - 300px);
+  min-height: 560px;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 14px;
+  background: #fffefa;
+}
+
+.whiteboard-sidebar-head {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 13px 13px 10px;
+  border-bottom: 1px solid #ece7db;
+  background: #fbfaf6;
+}
+
+.whiteboard-sidebar-head h2 {
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.whiteboard-sidebar-head p {
+  margin-top: 3px;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.55;
+}
+
+.whiteboard-source-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.whiteboard-source-row select {
+  min-width: 0;
+  flex: 1;
+  padding: 4px 7px;
+  border: 1px solid #ddd6c9;
+  border-radius: 7px;
+  background: #fff;
+  color: var(--ink);
+  font: inherit;
+  font-size: 11px;
+}
+
+.whiteboard-search-box {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border: 1px solid #ddd6c9;
+  border-radius: 8px;
+  background: #fff;
+  color: #8c958e;
+}
+
+.whiteboard-search-box input {
+  width: 100%;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 11px;
+}
+
+.whiteboard-role-filter {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.whiteboard-role-tab {
+  padding: 2px 9px;
+  border: 1px solid #e3ded2;
+  border-radius: 99px;
+  background: #faf8f2;
+  color: #69756f;
+  font: inherit;
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.whiteboard-role-tab:hover {
+  border-color: #b8c9c0;
+  color: var(--brand);
+}
+
+.whiteboard-role-tab.is-active {
+  border-color: #2f7560;
+  background: #2f7560;
+  color: #fff;
+  font-weight: 650;
+}
+
+.whiteboard-selected-card {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 9px 12px;
+  border-bottom: 1px solid #e2ece6;
+  background: #f0f8f3;
+}
+
+.whiteboard-selected-copy {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.whiteboard-selected-eyebrow {
+  color: #4e7b6a;
+  font-size: 9px;
+  font-weight: 650;
+  letter-spacing: 0.05em;
+}
+
+.whiteboard-selected-copy strong {
+  overflow: hidden;
+  color: var(--ink);
+  font-size: 11.5px;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.whiteboard-selected-card .btn {
+  align-self: flex-start;
+}
+
+.whiteboard-selected-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.whiteboard-workitems {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 7px;
+  overflow-y: auto;
+  padding: 9px 10px;
+}
+
+.whiteboard-workitem {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 9px;
+  border: 1px solid #ece7dc;
+  border-radius: 10px;
+  background: #fff;
+}
+
+.whiteboard-workitem:hover {
+  border-color: #cfded6;
+  background: #fdfefa;
+}
+
+.whiteboard-workitem-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  color: var(--muted);
+  font-size: 9.5px;
+}
+
+.whiteboard-owner {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  white-space: nowrap;
+}
+
+.whiteboard-workitem-title {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 650;
+  line-height: 1.45;
+  text-align: left;
+  cursor: pointer;
+}
+
+.whiteboard-workitem-title:hover {
+  color: var(--brand);
+  text-decoration: underline;
+}
+
+.whiteboard-add-button {
+  align-self: flex-start;
+  display: inline-flex;
+  min-height: 24px;
+  align-items: center;
+  gap: 3px;
+  padding: 3px 8px;
+  font-size: 10px;
+}
+
+.whiteboard-list-state {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 14px 8px;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.55;
+}
+
+.whiteboard-list-state.is-error {
+  color: #92512f;
+}
+
+.whiteboard-sidebar-foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  padding: 7px 12px;
+  border-top: 1px solid #ece7db;
+  color: var(--muted);
+  font-size: 9px;
+}
+
+.whiteboard-inline-error {
+  flex-basis: 100%;
+  color: #92512f;
+}
+
+.whiteboard-canvas-panel {
+  display: flex;
+  min-width: 0;
+  height: calc(100vh - 300px);
+  min-height: 560px;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 14px;
+  background: #fff;
+}
+
+.whiteboard-canvas-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px 12px;
+  padding: 7px 12px;
+  border-bottom: 1px solid #ece7db;
+  background: #fffefa;
+}
+
+.whiteboard-title-input {
+  min-width: 130px;
+  max-width: 330px;
+  flex: 1 1 180px;
+  padding: 4px 6px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.whiteboard-title-input:hover,
+.whiteboard-title-input:focus {
+  border-color: #d8d2c5;
+  background: #fff;
+  outline: none;
+}
+
+.whiteboard-save-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.whiteboard-save-state.is-dirty {
+  color: #956b2f;
+}
+
+.whiteboard-save-state.is-saving {
+  color: #4e7b6a;
+}
+
+.whiteboard-save-state.is-saved {
+  color: #3a7b68;
+}
+
+.whiteboard-save-state.is-error,
+.whiteboard-save-state.is-conflict {
+  color: #a14335;
+  font-weight: 650;
+}
+
+.whiteboard-shared-note {
+  margin-left: auto;
+  color: #8b958e;
+  font-size: 9px;
+  white-space: nowrap;
+}
+
+.whiteboard-canvas-shell {
+  position: relative;
+  min-height: 0;
+  flex: 1;
+  background: #f7f5ef;
+}
+
+.whiteboard-canvas-shell .excalidraw {
+  height: 100%;
+}
+
+.whiteboard-conflict {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  margin-bottom: 12px;
+  padding: 9px 13px;
+  border: 1px solid #e6b085;
+  border-radius: 12px;
+  background: #fff4e9;
+  color: #7b4a25;
+  box-shadow: 0 2px 8px rgba(120, 76, 37, 0.08);
+}
+
+.whiteboard-conflict-copy {
+  min-width: 0;
+  flex: 1 1 320px;
+}
+
+.whiteboard-conflict-copy strong {
+  font-size: 11.5px;
+}
+
+.whiteboard-conflict-copy p {
+  margin-top: 2px;
+  font-size: 10px;
+  line-height: 1.5;
+}
+
+.whiteboard-conflict-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.whiteboard-conflict .btn-danger {
+  border: 1px solid #c77860;
+  background: #fff;
+  color: #8a3c2e;
+}
+
+.whiteboard-conflict .btn-danger:hover:not(:disabled) {
+  background: #fbe9e3;
+}
+
+.whiteboard-save-error {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+  padding: 8px 12px;
+  border: 1px solid #e7b6aa;
+  border-radius: 10px;
+  background: #fff1ed;
+  color: #8f4035;
+  font-size: 11px;
+}
+
+@media (max-width: 1020px) {
+  .whiteboard-workspace {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .whiteboard-sidebar {
+    height: 380px;
+    min-height: 0;
+  }
+
+  .whiteboard-canvas-panel {
+    height: 620px;
+    min-height: 0;
+  }
+}
+
+@media (max-width: 720px) {
+  .whiteboard-head {
+    flex-direction: column;
+  }
+
+  .whiteboard-actions {
+    justify-content: flex-start;
+  }
+
+  .whiteboard-shared-note {
+    margin-left: 0;
+  }
+}
+
+/* ==========================================================================
    TEAM BARS · 每个特性 / 故事 / 任务各占一条横条
    ========================================================================== */
 
@@ -8162,6 +8699,47 @@ a.source-ticket-chip:hover {
 
 .team-bars-timeline .team-bar.has-warning {
   box-shadow: 0 0 0 1.5px #fbfdfb, 0 0 0 3px #c58a2f;
+}
+
+/* Assignee avatars inside every bar (and the unscheduled text row). */
+.team-bars-timeline .team-bar {
+  gap: 5px;
+}
+
+.team-bars-timeline .team-bar-text {
+  flex: 1 1 auto;
+  width: auto;
+}
+
+.team-bar-avatar {
+  display: inline-grid;
+  width: 18px;
+  height: 18px;
+  flex: 0 0 18px;
+  place-items: center;
+  overflow: hidden;
+  border-radius: 50%;
+  color: #fff;
+  font-family: var(--font-sans, inherit);
+  font-size: 8px;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: -0.4px;
+  white-space: nowrap;
+  box-shadow:
+    0 0 0 1.5px rgba(255, 255, 255, 0.86),
+    0 1px 2px rgba(23, 40, 33, 0.18);
+}
+
+.team-bar-requirement .team-bar-avatar {
+  width: 19px;
+  height: 19px;
+  flex-basis: 19px;
+  font-size: 8.5px;
+}
+
+.team-bar-unscheduled .team-bar-avatar {
+  align-self: center;
 }
 
 .team-bar-text {

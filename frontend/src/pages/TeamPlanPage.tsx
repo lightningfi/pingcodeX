@@ -22,7 +22,7 @@ import {
 } from "lucide-react";
 import { ApiError, api, errorMessage } from "../api";
 import { NodeInspector } from "../components/NodeInspector";
-import { useToast } from "../components/Toast";
+import { useRefreshSync } from "../components/RefreshSync";
 import type {
   AuthSession,
   BoardResponse,
@@ -46,6 +46,7 @@ interface TeamPlanPageProps {
   session: AuthSession;
   onSessionRefresh: () => Promise<void>;
   onSessionExpired: (message: string) => void;
+  dataRevision?: number;
 }
 
 const DAY_MS = 86_400_000;
@@ -939,6 +940,32 @@ function formatDaySpan(node: PlanNode): string {
   return `${dayDiff(due, start) + 1} 天`;
 }
 
+function TeamBarAvatar({
+  node,
+  memberColors,
+}: {
+  node: PlanNode;
+  memberColors: Map<string, string>;
+}) {
+  const owner = node.assignee;
+  const color = personalColor(owner?.id, memberColors);
+  const isPersonalBar = node.role === "task";
+  return (
+    <span
+      className="team-bar-avatar"
+      style={{
+        background: isPersonalBar ? "#fffefa" : owner ? color : "#8b938c",
+        color: isPersonalBar ? (owner ? color : "#6f766f") : "#fff",
+      }}
+      title={owner ? `负责人：${owner.name}` : "未分配负责人"}
+      data-testid={`team-bar-avatar-${node.key}`}
+      aria-hidden="true"
+    >
+      {owner ? initials(owner.name) : "?"}
+    </span>
+  );
+}
+
 function TeamBarDetail({
   node,
   parent,
@@ -1288,7 +1315,7 @@ function TeamQuarterOverview({
               团队成员
             </span>
             <span className="team-members-hint">
-              点姓名只看 TA；点眼睛屏蔽/恢复。筛选只影响工作项条与圆点，需求跨度保持不变。
+              点姓名只看 TA；点眼睛屏蔽/恢复。筛选只影响工作项条，需求跨度保持不变。
             </span>
             <span className="team-members-status" data-testid="team-member-filter-status">{filterSummary}</span>
           </div>
@@ -1345,16 +1372,16 @@ function TeamQuarterOverview({
         <div>
           <h2>团队视图 · 需求排期总览</h2>
           <p>
-            一眼看整体：每行一个产品需求。绿色条＝需求派生跨度（RND 特性最早开始 → 最晚完成），
-            青色条＝该需求下 RND 特性排期；蓝点＝用户故事开始日，彩点＝任务开始日（个人色）。
-            展示门槛：全部子项在所选季度内且零错误（提醒保留）；悬停条/点看负责人、日期与提醒详情，点击打开详情抽屉。
+            逐条排期：产品需求先占一条绿色派生跨度条，其下 RND 特性（青）、用户故事（蓝）、任务（个人色）各占一条横条。
+            每条左侧圆形头像＝负责人，条内显示编号与名称；展示门槛：全部子项在所选季度内且零错误（提醒保留）；
+            悬停条看负责人、日期与提醒详情，点击条打开详情抽屉，点行末箭头就地展开。
           </p>
         </div>
         <div className="team-legend" aria-label="图例">
           <span><i className="legend-dot bar-requirement" />需求跨度</span>
           <span><i className="legend-dot bar-feature" />特性</span>
-          <span><i className="legend-dot legend-story-dot" />故事开始</span>
-          <span><i className="legend-dot legend-task-dot" />任务开始</span>
+          <span><i className="legend-dot bar-story" />用户故事</span>
+          <span><i className="legend-dot bar-personal" />任务（个人色）</span>
           <span><i className="legend-dot legend-warning-ring" />提醒标记</span>
         </div>
       </div>
@@ -1383,7 +1410,7 @@ function TeamQuarterOverview({
               <div className="team-bars-caption">
                 <span>产品需求排期总览</span>
                 <small>
-                  {formatRange(board.scope.start, board.scope.end)} 季度 · 时间轴按展示需求实际跨度展开 · 每条只显示编号与名称，超出条宽自动省略
+                  {formatRange(board.scope.start, board.scope.end)} 季度 · 时间轴按展示需求实际跨度展开 · 每条显示负责人头像 + 编号与名称，超出条宽自动省略
                 </small>
               </div>
               <div className="timeline-head team-bars-head">
@@ -1441,6 +1468,7 @@ function TeamQuarterOverview({
                             data-testid={`team-req-band-${root.key}`}
                             onClick={() => onOpenNode(root)}
                           >
+                            <TeamBarAvatar node={root} memberColors={memberColors} />
                             <span className="team-bar-text">
                               <span className="team-bar-key">{root.key}</span>
                               <span className="team-bar-name">{root.title}</span>
@@ -1569,6 +1597,7 @@ function TeamQuarterOverview({
                                       data-testid={`${roleTestId}-${node.key}`}
                                       onClick={() => onOpenNode(node)}
                                     >
+                                      <TeamBarAvatar node={node} memberColors={memberColors} />
                                       <span className="team-bar-text">
                                         <span className="team-bar-key">{node.key}</span>
                                         <span className="team-bar-name">{node.title}</span>
@@ -1580,6 +1609,7 @@ function TeamQuarterOverview({
                                       title={teamNodeTooltip(node)}
                                       data-testid={`${roleTestId}-${node.key}`}
                                     >
+                                      <TeamBarAvatar node={node} memberColors={memberColors} />
                                       <span className="team-bar-key">{node.key}</span>
                                       <span className="team-bar-name">{node.title}</span>
                                       <em>未排期</em>
@@ -1619,7 +1649,7 @@ function TeamQuarterOverview({
           </div>
           <div className="team-footnote">
             <span><CalendarDays size={14} aria-hidden="true" />每个特性 / 故事 / 任务各占一条，条长按排期跨度，时间为自然日</span>
-            <span><Link2 size={14} aria-hidden="true" />条内只显示编号与名称，超出条宽按省略号截断；任务条使用个人色</span>
+            <span><Link2 size={14} aria-hidden="true" />每条左侧为负责人头像（个人色），后接编号与名称，超出按省略号截断</span>
             <span>点右侧箭头就地展开负责人、排期、问题与追溯信息；点条打开详情抽屉</span>
           </div>
         </>
@@ -1702,11 +1732,12 @@ function TeamQuarterOverview({
 }
 
 export function TeamPlanPage({
-  onSessionRefresh,
   onSessionExpired,
+  dataRevision = 0,
 }: TeamPlanPageProps) {
   const navigate = useNavigate();
-  const { notify } = useToast();
+  const { active: refreshJob, starting: refreshStarting, startRefresh } = useRefreshSync();
+  const syncing = Boolean(refreshJob) || refreshStarting;
   const initial = useMemo(() => new URLSearchParams(window.location.search), []);
   const [view, setView] = useState<ViewKind>(initial.get("view") === "sprint" ? "sprint" : "quarter");
   const [planMode, setPlanMode] = useState<"team" | "personal">("team");
@@ -1714,7 +1745,6 @@ export function TeamPlanPage({
   const [person, setPerson] = useState(initial.get("person") || "all");
   const [board, setBoard] = useState<BoardResponse | null>(null);
   const [loading, setLoading] = useState(true);
-  const [syncing, setSyncing] = useState(false);
   const [loadError, setLoadError] = useState<ApiError | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
   const [searchText, setSearchText] = useState("");
@@ -1724,6 +1754,7 @@ export function TeamPlanPage({
   const requestSeq = useRef(0);
   const personRef = useRef(person);
   personRef.current = person;
+  const dataRevisionRef = useRef(dataRevision);
 
   const load = useCallback(async () => {
     const seq = ++requestSeq.current;
@@ -1774,6 +1805,12 @@ export function TeamPlanPage({
   useEffect(() => {
     void load();
   }, [load, reloadNonce]);
+
+  useEffect(() => {
+    if (dataRevisionRef.current === dataRevision) return;
+    dataRevisionRef.current = dataRevision;
+    void load();
+  }, [dataRevision, load]);
 
   const ready = Boolean(board) && !loading;
 
@@ -1911,24 +1948,7 @@ export function TeamPlanPage({
   };
 
   const handleSync = async () => {
-    if (syncing) return;
-    setSyncing(true);
-    try {
-      const result = await api.sync();
-      await onSessionRefresh();
-      await load();
-      notify(
-        result.demo
-          ? "演示数据已刷新"
-          : `已同步 ${result.ideas} 条产品需求、${result.items} 个工作项`,
-        "success",
-      );
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) onSessionExpired(err.message);
-      else notify(errorMessage(err, "同步失败，请稍后重试。"), "error");
-    } finally {
-      setSyncing(false);
-    }
+    await startRefresh();
   };
 
   const handleManageLinks = (node: PlanNode) => {

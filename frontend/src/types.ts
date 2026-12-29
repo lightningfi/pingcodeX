@@ -381,3 +381,35 @@ export interface SyncResponse {
   duration_ms: number;
   demo: boolean;
 }
+
+export interface SyncJob {
+  id: string;
+  status: "running" | "succeeded" | "failed";
+  phase: string;
+  progress: number;
+  started_at: number;
+  updated_at: number;
+  finished_at: number | null;
+  started_by: string;
+  result: SyncResponse | null;
+  error: { status: number; code: string; message: string } | null;
+}
+
+export interface SyncStatusResponse {
+  active: SyncJob | null;
+  last: SyncJob | null;
+}
+
+export interface SyncJobStartResponse {
+  job: SyncJob;
+  reused: boolean;
+}
+
+export interface WhiteboardBoard {
+  title: string;
+  scene: Record<string, unknown>;
+  version: number;
+  updated_at: number;
+  updated_by_id: string;
+  updated_by_name: string;
+}

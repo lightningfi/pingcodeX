@@ -6,8 +6,11 @@ import type {
   LinkSuggestionsResponse,
   SearchResponse,
   SessionInfo,
+  SyncJobStartResponse,
   SyncResponse,
+  SyncStatusResponse,
   ViewKind,
+  WhiteboardBoard,
   WorkspaceSettings,
 } from "./types";
 
@@ -111,6 +114,18 @@ export const api = {
       body: JSON.stringify(settings),
     }),
   sync: () => request<SyncResponse>("/sync", { method: "POST" }),
+  startSyncJob: () => request<SyncJobStartResponse>("/sync/jobs", { method: "POST" }),
+  syncStatus: () => request<SyncStatusResponse>("/sync/status"),
+  whiteboard: () => request<{ board: WhiteboardBoard | null }>("/whiteboard"),
+  saveWhiteboard: (payload: {
+    title: string;
+    scene: Record<string, unknown>;
+    base_version: number;
+  }) =>
+    request<{ board: WhiteboardBoard }>("/whiteboard", {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
   board: (view: ViewKind, periodId?: string | null) => {
     const params = new URLSearchParams({ view });
     if (periodId) params.set("period", periodId);

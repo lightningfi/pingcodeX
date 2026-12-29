@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import csv
 import io
+import time
 from datetime import date
 
 import pytest
@@ -538,3 +539,40 @@ def test_real_login_rejects_invalid_pat_and_does_not_create_session(client, monk
     assert body["error"]["code"] == "PINGCODE_UNAUTHORIZED"
     assert "definitely-wrong" not in response.text
     assert client.get("/api/session").json()["authenticated"] is False
+
+
+def test_refresh_job_endpoints_report_progress_and_finish(fixed_demo, client):
+    headers = fixed_demo["headers"]
+    started = client.post("/api/sync/jobs", headers=headers)
+    assert started.status_code == 200, started.text
+    first = started.json()["job"]
+    assert first["status"] in {"running", "succeeded"}
+    assert first["started_by"] == "林知夏"
+    assert 0 <= first["progress"] <= 100
+
+    status: dict = {}
+    deadline = time.time() + 5
+    while time.time() < deadline:
+        response = client.get("/api/sync/status")
+        assert response.status_code == 200, response.text
+        status = response.json()
+        if status["active"] is None:
+            break
+        time.sleep(0.01)
+    assert status["active"] is None, "demo refresh job did not finish"
+    finished = status["last"]
+    assert finished["id"] == first["id"]
+    assert finished["status"] == "succeeded"
+    assert finished["progress"] == 100
+    assert finished["result"]["demo"] is True
+    assert finished["result"]["items"] == 46
+
+    # Once the previous job has left the single slot, a new trigger starts a
+    # fresh job instead of joining the already-finished one.
+    second = client.post("/api/sync/jobs", headers=headers).json()["job"]
+    assert second["id"] != first["id"]
+    for _ in range(500):
+        if client.get("/api/sync/status").json()["active"] is None:
+            break
+        time.sleep(0.01)
+    assert client.get("/api/sync/status").json()["last"]["id"] == second["id"]

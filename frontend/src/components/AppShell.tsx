@@ -3,6 +3,7 @@ import { NavLink, useLocation } from "react-router-dom";
 import {
   BookOpen,
   CalendarRange,
+  LayoutDashboard,
   ListTree,
   LogOut,
   Settings2,
@@ -10,6 +11,7 @@ import {
   Workflow,
 } from "lucide-react";
 import { Brand } from "./Brand";
+import { RefreshProgressStrip } from "./RefreshSync";
 import { SidePanel } from "./SidePanel";
 import type { AuthSession } from "../types";
 import { avatarTone, cn, initials } from "../utils";
@@ -23,6 +25,7 @@ interface AppShellProps {
 const NAV_ITEMS = [
   { to: "/team", label: "团队计划", icon: CalendarRange },
   { to: "/board", label: "追溯检查", icon: ListTree },
+  { to: "/whiteboard", label: "规划白板", icon: LayoutDashboard },
   { to: "/links", label: "交付关联", icon: Workflow },
   { to: "/settings", label: "数据源", icon: Settings2 },
 ];
@@ -172,6 +175,8 @@ export function AppShell({ session, onLogout, children }: AppShellProps) {
           </div>
         </div>
       </header>
+
+      <RefreshProgressStrip />
 
       <main className="app-content page-wrap" data-route={location.pathname}>
         {children}

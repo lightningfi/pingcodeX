@@ -34,9 +34,13 @@
 | `DELETE /api/session` | 是 + CSRF | 退出并删除服务端会话 |
 | `GET /api/catalog?refresh=false` | 是 | 项目目录 + 各项目工作项类型 + 当前角色映射 |
 | `PUT /api/settings` | 是 + CSRF | 保存父子项目、类型角色映射与规划检查标准；清空同步标记 |
-| `POST /api/sync` | 是 + CSRF | 同步配置涉及的全部项目工作项（真实或演示工作区） |
+| `POST /api/sync/jobs` | 是 + CSRF | 创建或加入当前工作区的唯一刷新任务；已有任务运行时返回同一个 job（`reused:true`），不创建第二个任务 |
+| `GET /api/sync/status` | 是 | 获取当前工作区正在运行的任务 `active` 与最近一次结束任务 `last`，供所有前端轮询进度/完成通知 |
+| `POST /api/sync` | 是 + CSRF | 兼容接口：触发并同步等待同一个单任务槽任务完成，成功返回同步结果（测试/脚本用） |
 | `GET /api/board?view=quarter|sprint&period=...` | 是 | 生成当前周期计划看板 |
 | `GET /api/board/export.csv?view=...&period=...` | 是 | 导出当前看板为 CSV（UTF-8 BOM） |
+| `GET /api/whiteboard` | 是 | 读取当前工作区共享的 Excalidraw 白板快照；未保存过返回 `{board:null}` |
+| `PUT /api/whiteboard` | 是 + CSRF | 保存白板场景与标题；用 `base_version` 做乐观并发，冲突返回 409；不访问 PingCode |
 | `GET /api/links` | 是 | 本地跨项目关联列表（带有效性标注） |
 | `POST /api/links` | 是 + CSRF | 新增特性 → 用户故事关联 |
 | `DELETE /api/links/{feature_id}/{story_id}` | 是 + CSRF | 删除本地关联（不修改 PingCode） |
@@ -164,16 +168,47 @@
 - 规划标准默认 `8 / 5 / 90 / 100 / 95`；`capacity_hours_per_day` 1–24、`capacity_workdays_per_week` 1–7、`capacity_near_percent`/`capacity_over_percent` 1–200、`estimate_under_percent` 1–100，且 `near <= over`；否则 `422 VALIDATION_ERROR`。
 - Pydantic 结构错误返回 `422 VALIDATION_ERROR`。
 
-成功：`{ "settings": {...}, "workspace": { "has_settings": true, "synced_at": null, ... } }`。保存后需要调用 `POST /api/sync`。
+成功：`{ "settings": {...}, "workspace": { "has_settings": true, "synced_at": null, ... } }`。当前界面在保存成功后自动调用 `POST /api/sync/jobs` 并等待第一个任务；外部脚本可直接使用阻塞兼容接口 `POST /api/sync`。
 
 ### 1.5 同步
 
-#### `POST /api/sync`
+**单任务槽。** 每个工作区同时最多只有一个 `running` 刷新任务；没有等待队列。任务运行期间再次调用 `POST /api/sync/jobs`（或兼容的 `POST /api/sync`）会加入同一个任务，返回相同 `job.id`，不会再调用 PingCode。任务结束后才允许创建新的任务。管理状态在服务进程内存中（当前部署为单 Uvicorn worker）。
 
-- 读取已保存的配置；若没有配置返回 `409 SETTINGS_REQUIRED`。
-- 演示工作区：直接把当前演示缓存重新标记为已同步（不重新生成样例、不丢关联）。
-- 真实工作区：并发度 3 拉取父项目 + 各交付项目的全部工作项；若配置了产品，再拉取该产品的工单、产品需求，并对每条产品需求查询 `ticket` 与 `workitem` 两个方向的 `/v2/relations`。所有远程读取成功后才写入缓存；任一项失败（网络、401、403、429 重试耗尽等）返回相应错误，旧缓存与旧同步标记保持不变。
-- 成功响应：
+#### `POST /api/sync/jobs`
+
+成功：`{ "job": {...}, "reused": false }`（若已有任务运行，则 `reused:true` 且 `job` 为那个正在运行的任务）。`job` 结构：
+
+```json
+{
+  "id": "b70062db0d3667fd",
+  "status": "running",
+  "phase": "正在同步 PingCode 数据（2/4）",
+  "progress": 55,
+  "started_at": 1798464335.05,
+  "updated_at": 1798464335.4,
+  "finished_at": null,
+  "started_by": "林知夏",
+  "result": null,
+  "error": null
+}
+```
+
+- `status`: `running` | `succeeded` | `failed`；`progress` 0–100；`phase` 为阶段文案（准备、项目工作项 n/N、产品需求/来源工单/关联、整理数据、写入缓存、完成/失败）；`started_by` 是发起会话的用户显示名。
+- 任务创建后立即返回（不阻塞请求）。若没有工作区配置/同步状态令牌等，任务会在后台以 `failed` 结束并在 `error` 中给出安全错误对象 `{status, code, message}`。
+
+#### `GET /api/sync/status`
+
+返回 `{ "active": job|null, "last": job|null }`。`active` 是当前运行任务；`last` 是最近结束的任务（成功或失败），在进程重启后清空。前端约每 1.2 秒在可见标签页轮询；隐藏时暂停，回到页面/窗口聚焦时立即检查。
+
+完成成功通知格式：`last.status === "succeeded"`，`last.result` 与下方同步结果同形。失败时 `last.error = {status, code, message}`，旧缓存不变。前端根据 `last.id` 去重：同一任务只提示和刷新一次。
+
+#### `POST /api/sync`（兼容接口）
+
+- 与 `POST /api/sync/jobs` 使用同一个任务槽；如果已有任务在运行则等待它，否则创建任务并等待完成。成功时直接返回下方同步结果（原有脚本/测试接口不变）。
+- `SyncJobManager` 将任务状态从 `running` 置为 `succeeded` 后响应；失败时按 `error.status/code/message` 返回错误响应。
+- **演示工作区**：任务只把当前演示缓存重新标记为已同步（不重新生成样例、不丢关联），仍然经过进度与完成任务槽。
+- **真实工作区**：并发度 3 拉取父项目 + 各交付项目的全部工作项；若配置了产品，再拉取该产品的工单、产品需求，并对每条产品需求查询 `ticket` 与 `workitem` 两个方向的 `/v2/relations`。远程读取期间**不写数据库**；旧缓存、旧 `synced_at` 仍可被看板读取。全部远程读取成功后，`db.commit_refresh_snapshot` 在一个 SQLite 事务里同时替换工作项、产品需求/工单/关系并更新 `synced_at`。任一项失败（网络、401、403、429 重试耗尽、本地提交异常等）时整个快照不提交，旧缓存保持不变。
+- 成功结果（`result` / 兼容接口响应）：
 
 ```json
 {
@@ -188,6 +223,7 @@
 ```
 
 - `items` 为项目工作项数（演示模式 46）；`ideas` 与 `tickets` 为所选产品管理数据的数量（演示模式 4 与 8）；旧模式（无 `product_id`）为 0。
+- 读取缓存的接口（`GET /api/board` 等）在任务运行期间与失败后继续返回旧快照，不会因刷新任务清空缓存。
 
 ### 1.6 计划看板
 
@@ -345,6 +381,50 @@
 - 每个展示分支按出现次数展开（共享故事在不同路径下各占一行，问题明细对应当前路径）；分析时以“工作项编号 + 负责人”等字段需注意重复。
 - 未填写负责人/日期在导出中为“未填写”；未登记预估为“未登记”。
 
+### 1.6.1 规划白板（P0，Excalidraw）
+
+**背景**：P0 只做“共享保存”，不是实时协作；每个工作区一张白板；所有已登录用户可读写；场景只保存在本服务 SQLite，不写回 PingCode。
+
+#### `GET /api/whiteboard`
+
+成功：`{ "board": null }`（从未保存过）或：
+
+```json
+{
+  "board": {
+    "title": "Scrum 规划白板",
+    "scene": {"type": "excalidraw", "version": 2, "elements": [], "appState": {}, "files": {}},
+    "version": 3,
+    "updated_at": 1798500000.12,
+    "updated_by_id": "…",
+    "updated_by_name": "林知夏"
+  }
+}
+```
+
+- `scene` 为透明存储的 Excalidraw 场景 JSON；后端不解析元素语义，只校验 `elements` 为数组且数量 ≤15000、整段 scene 序列化后 ≤16,000,000 字节（超限返回 `413 WHITEBOARD_TOO_LARGE`）。
+- 端点为 `GET`，仅要求有效登录会话；未登录 `401`。不访问 PingCode，不依赖是否已同步工作项。
+
+#### `PUT /api/whiteboard`
+
+请求体：
+
+```json
+{
+  "title": "Scrum 规划白板",
+  "scene": {"type": "excalidraw", "version": 2, "elements": [], "appState": {}, "files": {}},
+  "base_version": 2
+}
+```
+
+- `title`: 1–80 字符，去除首尾空白后不能为空；`scene` 需为对象且包含数组 `elements`；`base_version`: 当前客户端最近读取到的版本号（从未保存 → 0）。
+- 需要登录 + `X-CSRF-Token`；无 CSRF → `403 CSRF_INVALID`。
+- 版本比较和写入在同一 SQLite 事务内完成（`RLock` + `BEGIN/COMMIT`）；`base_version != 当前版本` → `409 WHITEBOARD_VERSION_CONFLICT`，响应错误不包含对方场景，客户端需先 `GET` 最新版本；不会静默覆盖。
+- 成功：`{ "board": { …新版本…, "version": base_version+1, "updated_by_name": 当前会话用户名 } }`。
+- 非法 scene 结构 → `422 INVALID_WHITEBOARD`；超限 → `413 WHITEBOARD_TOO_LARGE`；`title` 非法由 Pydantic 返回 `422 VALIDATION_ERROR`。
+- 该接口不调用 PingCode、不更新 `synced_at`；白板数据与看板工作项缓存相互独立。前端把 PingCode 看板缓存中的工作项转成**本地 Excalidraw 元素组**（背景矩形 + 文本等）并写入 `scene`，卡片只读引用工作项 ID/key/角色，不写回 PingCode。
+- 并发边界：P0 用 `version` + 保存时冲突检测代替实时协作；两个用户同时编辑同一版本时，先提交者成功，后提交者收到 409 并自行选择“加载最新/覆盖”；没有自动合并。该版本检查依赖单进程 SQLite 写入，当前部署为单 Uvicorn worker。
+
 ### 1.7 跨项目关联、候选与搜索
 
 #### `GET /api/links`
@@ -490,6 +570,6 @@ Authorization: Bearer {access_token}
 ### 2.5 本地缓存与远端变化
 
 - `GET /api/board`、`/api/links`、`/api/link-suggestions`、`/api/workitems/search` 不触发远端请求；它们只使用最近一次成功同步的缓存。
-- 项目或工作项在 PingCode 中修改后，在 Traceboard 点击“刷新数据”/“立即同步”或重新登录（目录缓存过期）后生效。
+- 项目或工作项在 PingCode 中修改后，在 Traceboard 点击“刷新数据”/“立即同步”后生效。任一用户触发的刷新任务完成后，所有打开的前端会收到状态轮询检测到的完成事件并自动重新读取当前页数据。
 - 产品管理中的工单、产品需求及其原生关联在“立即同步/刷新数据”时读取；产品目录在刷新目录时读取。产品需求转特性、工单转需求的关联变更同样需要重新同步后生效。
 - 角色映射、项目目录和失效关联的手工维护边界见 [RULES.md](RULES.md) 与 [ARCHITECTURE.md](ARCHITECTURE.md)。

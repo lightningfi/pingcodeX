@@ -378,6 +378,19 @@ try {
   assert.equal(await page.locator(".team-bar-feature").count(), 4);
   assert.equal(await page.locator(".team-bar-story").count(), 8);
   assert.equal(await page.locator(".team-bar-task").count(), 16);
+  // Every bar shows its assignee avatar (requirement / feature / story / task).
+  assert.equal(await page.locator(".team-bar .team-bar-avatar").count(), 30);
+  assert.equal(await page.locator(".team-bar-requirement .team-bar-avatar").count(), 2);
+  assert.equal(await page.locator(".team-bar-feature .team-bar-avatar").count(), 4);
+  assert.equal(await page.locator(".team-bar-story .team-bar-avatar").count(), 8);
+  assert.equal(await page.locator(".team-bar-task .team-bar-avatar").count(), 16);
+  const firstTaskAvatar = page.locator(".team-bar-task .team-bar-avatar").first();
+  assert.ok((await firstTaskAvatar.innerText()).trim().length >= 1);
+  assert.ok(((await firstTaskAvatar.getAttribute("title")) || "").includes("负责人："));
+  assert.ok(
+    (await firstTaskAvatar.evaluate((element) => getComputedStyle(element).backgroundColor)) !==
+      "rgba(0, 0, 0, 0)",
+  );
   // 3 feature warnings (RND-3, RND-4, RND-8) + 1 story warning (DLV-16).
   assert.equal(await page.locator(".team-bar.has-warning").count(), 4);
   // The requirement span is derived from the earliest RND start and latest RND finish.
@@ -422,6 +435,8 @@ try {
   const gate3 = await page.locator('[data-testid="team-gate-ACME-3"]').innerText();
   assert.ok(gate3.includes("存在 1 个错误：未填写负责人"));
   assert.ok(gate3.includes("另有 1 个提醒（不阻止展示）"));
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await page.waitForTimeout(180);
   await page.screenshot({ path: path.join(SCREENSHOTS, "28-real-team-plan.png") });
   await page.locator(".team-gate-section").scrollIntoViewIfNeeded();
   await page.waitForTimeout(200);

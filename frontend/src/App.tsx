@@ -1,8 +1,18 @@
-import { Component, useCallback, useEffect, useState, type ErrorInfo, type ReactNode } from "react";
+import {
+  Component,
+  Suspense,
+  lazy,
+  useCallback,
+  useEffect,
+  useState,
+  type ErrorInfo,
+  type ReactNode,
+} from "react";
 import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { RefreshCw } from "lucide-react";
 import { api, setCsrfToken } from "./api";
 import { AppShell } from "./components/AppShell";
+import { RefreshSyncProvider, useRefreshSync } from "./components/RefreshSync";
 import { BrandGlyph } from "./components/Brand";
 import { BoardPage } from "./pages/BoardPage";
 import { LinksPage } from "./pages/LinksPage";
@@ -10,6 +20,8 @@ import { LoginPage } from "./pages/LoginPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { TeamPlanPage } from "./pages/TeamPlanPage";
 import type { AnonymousSession, AuthSession, SessionInfo } from "./types";
+
+const WhiteboardPage = lazy(() => import("./pages/WhiteboardPage"));
 
 class AppErrorBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
   state = { failed: false };
@@ -56,6 +68,83 @@ function BootScreen() {
   );
 }
 
+function WorkspaceRoutes({
+  session,
+  onSessionRefresh,
+  onSessionExpired,
+}: {
+  session: AuthSession;
+  onSessionRefresh: () => Promise<void>;
+  onSessionExpired: (message: string) => void;
+}) {
+  const { dataRevision } = useRefreshSync();
+  return (
+    <Routes>
+      <Route
+        path="/team"
+        element={
+          <TeamPlanPage
+            session={session}
+            onSessionRefresh={onSessionRefresh}
+            onSessionExpired={onSessionExpired}
+            dataRevision={dataRevision}
+          />
+        }
+      />
+      <Route
+        path="/board"
+        element={
+          <BoardPage
+            session={session}
+            onSessionRefresh={onSessionRefresh}
+            onSessionExpired={onSessionExpired}
+            dataRevision={dataRevision}
+          />
+        }
+      />
+      <Route
+        path="/links"
+        element={
+          <LinksPage
+            session={session}
+            onSessionExpired={onSessionExpired}
+            dataRevision={dataRevision}
+          />
+        }
+      />
+      <Route
+        path="/whiteboard"
+        element={
+          <Suspense
+            fallback={
+              <div className="state-card" data-testid="whiteboard-loading">
+                正在加载规划白板…
+              </div>
+            }
+          >
+            <WhiteboardPage
+              session={session}
+              onSessionExpired={onSessionExpired}
+              dataRevision={dataRevision}
+            />
+          </Suspense>
+        }
+      />
+      <Route
+        path="/settings"
+        element={
+          <SettingsPage
+            session={session}
+            onSessionRefresh={onSessionRefresh}
+            onSessionExpired={onSessionExpired}
+          />
+        }
+      />
+      <Route path="*" element={<Navigate to="/board" replace />} />
+    </Routes>
+  );
+}
+
 function AuthenticatedApp({
   session,
   onLogout,
@@ -68,49 +157,26 @@ function AuthenticatedApp({
   onSessionExpired: (message: string) => void;
 }) {
   const location = useLocation();
-  if (!session.workspace.has_settings && location.pathname !== "/settings") {
-    return <Navigate to="/settings" replace />;
-  }
+  const workspaceKey = session.demo ? "demo" : `pc:${session.base_url}`;
+  const mustConfigure = !session.workspace.has_settings && location.pathname !== "/settings";
   return (
-    <AppShell session={session} onLogout={onLogout}>
-      <Routes>
-        <Route
-          path="/team"
-          element={
-            <TeamPlanPage
-              session={session}
-              onSessionRefresh={onSessionRefresh}
-              onSessionExpired={onSessionExpired}
-            />
-          }
-        />
-        <Route
-          path="/board"
-          element={
-            <BoardPage
-              session={session}
-              onSessionRefresh={onSessionRefresh}
-              onSessionExpired={onSessionExpired}
-            />
-          }
-        />
-        <Route
-          path="/links"
-          element={<LinksPage session={session} onSessionExpired={onSessionExpired} />}
-        />
-        <Route
-          path="/settings"
-          element={
-            <SettingsPage
-              session={session}
-              onSessionRefresh={onSessionRefresh}
-              onSessionExpired={onSessionExpired}
-            />
-          }
-        />
-        <Route path="*" element={<Navigate to="/board" replace />} />
-      </Routes>
-    </AppShell>
+    <RefreshSyncProvider
+      workspaceKey={workspaceKey}
+      onSessionRefresh={onSessionRefresh}
+      onSessionExpired={onSessionExpired}
+    >
+      <AppShell session={session} onLogout={onLogout}>
+        {mustConfigure ? (
+          <Navigate to="/settings" replace />
+        ) : (
+          <WorkspaceRoutes
+            session={session}
+            onSessionRefresh={onSessionRefresh}
+            onSessionExpired={onSessionExpired}
+          />
+        )}
+      </AppShell>
+    </RefreshSyncProvider>
   );
 }
 

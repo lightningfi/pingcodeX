@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import {
   ArrowRight,
@@ -41,6 +41,7 @@ import {
 interface LinksPageProps {
   session: AuthSession;
   onSessionExpired: (message: string) => void;
+  dataRevision?: number;
 }
 
 function WorkitemMini({
@@ -157,7 +158,7 @@ function SuggestionCard({
   );
 }
 
-export function LinksPage({ session, onSessionExpired }: LinksPageProps) {
+export function LinksPage({ session, onSessionExpired, dataRevision = 0 }: LinksPageProps) {
   const navigate = useNavigate();
   const { notify } = useToast();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -174,6 +175,7 @@ export function LinksPage({ session, onSessionExpired }: LinksPageProps) {
   const [pendingDelete, setPendingDelete] = useState<string | null>(null);
   const [deletingKey, setDeletingKey] = useState<string | null>(null);
   const [adoptingKey, setAdoptingKey] = useState<string | null>(null);
+  const dataRevisionRef = useRef(dataRevision);
 
   const load = useCallback(
     async (silent = false) => {
@@ -208,6 +210,12 @@ export function LinksPage({ session, onSessionExpired }: LinksPageProps) {
   useEffect(() => {
     void load(false);
   }, [load]);
+
+  useEffect(() => {
+    if (dataRevisionRef.current === dataRevision) return;
+    dataRevisionRef.current = dataRevision;
+    void load(true);
+  }, [dataRevision, load]);
 
   useEffect(() => {
     const queryFeature = searchParams.get("feature");

@@ -29,6 +29,7 @@ import {
 import { ApiError, api, errorMessage } from "../api";
 import { BranchCard } from "../components/BranchCard";
 import { NodeInspector } from "../components/NodeInspector";
+import { useRefreshSync } from "../components/RefreshSync";
 import { useToast } from "../components/Toast";
 import type {
   AuthSession,
@@ -53,6 +54,7 @@ interface BoardPageProps {
   session: AuthSession;
   onSessionRefresh: () => Promise<void>;
   onSessionExpired: (message: string) => void;
+  dataRevision?: number;
 }
 
 type CategoryFilter = "all" | IssueCategory;
@@ -150,17 +152,23 @@ function BoardSkeleton() {
   );
 }
 
-export function BoardPage({ session, onSessionRefresh, onSessionExpired }: BoardPageProps) {
+export function BoardPage({
+  session,
+  onSessionRefresh,
+  onSessionExpired,
+  dataRevision = 0,
+}: BoardPageProps) {
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
   const { notify } = useToast();
+  const { active: refreshJob, starting: refreshStarting, startRefresh } = useRefreshSync();
+  const syncing = Boolean(refreshJob) || refreshStarting;
   const view: ViewKind = searchParams.get("view") === "sprint" ? "sprint" : "quarter";
   const periodParam = searchParams.get("period");
   const focusParam = searchParams.get("focus");
 
   const [board, setBoard] = useState<BoardResponse | null>(null);
   const [loading, setLoading] = useState(true);
-  const [syncing, setSyncing] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [loadError, setLoadError] = useState<ApiError | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
@@ -176,6 +184,7 @@ export function BoardPage({ session, onSessionRefresh, onSessionExpired }: Board
 
   const requestSeq = useRef(0);
   const scopeKeyRef = useRef("");
+  const dataRevisionRef = useRef(dataRevision);
 
   const resetViewFilters = useCallback(() => {
     setSearchText("");
@@ -231,6 +240,12 @@ export function BoardPage({ session, onSessionRefresh, onSessionExpired }: Board
     void fetchBoard(false);
   }, [fetchBoard, reloadNonce]);
 
+  useEffect(() => {
+    if (dataRevisionRef.current === dataRevision) return;
+    dataRevisionRef.current = dataRevision;
+    void fetchBoard(true);
+  }, [dataRevision, fetchBoard]);
+
   const ready =
     Boolean(board) &&
     !loading &&
@@ -277,29 +292,7 @@ export function BoardPage({ session, onSessionRefresh, onSessionExpired }: Board
   };
 
   const handleSync = async () => {
-    if (syncing) return;
-    setSyncing(true);
-    try {
-      const result = await api.sync();
-      await onSessionRefresh();
-      await fetchBoard(true);
-      notify(
-        result.demo
-          ? "演示数据已刷新"
-          : result.ideas > 0
-            ? `已同步 ${result.projects} 个项目、${result.ideas} 条产品需求、${result.items} 个工作项`
-            : `已同步 ${result.projects} 个项目、${result.items} 个工作项`,
-        "success",
-      );
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
-        onSessionExpired(err.message);
-      } else {
-        notify(errorMessage(err, "同步失败，请稍后重试。"), "error");
-      }
-    } finally {
-      setSyncing(false);
-    }
+    await startRefresh();
   };
 
   const handleExport = async () => {

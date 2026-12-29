@@ -12,7 +12,7 @@ import time
 from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from fastapi import Depends, FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
@@ -26,13 +26,14 @@ from .config import Settings
 from .db import Database
 from .demo_data import DEMO_WORKSPACE, demo_user, seed_demo
 from .errors import AppError, UpstreamError
-from .models import LinkCreate, SessionCreate, WorkspaceSettings
+from .models import LinkCreate, SessionCreate, WhiteboardSave, WorkspaceSettings
 from .pingcode import PingCodeClient
 from .planning import (
     build_board,
     resolve_role,
     summarize_item,
 )
+from .refresh_jobs import RefreshJobManager, SyncJob
 from .security import (
     TokenCipher,
     hash_secret,
@@ -117,7 +118,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = settings
     app.state.db = db
     app.state.cipher = cipher
-    app.state.sync_locks = {}
+    app.state.refresh_jobs = RefreshJobManager()
 
     @app.middleware("http")
     async def security_headers(request: Request, call_next):
@@ -516,8 +517,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         }
 
     # ----------------------------------------------------------------------- sync
-    async def sync_workspace(session: dict[str, Any]) -> dict[str, Any]:
+    async def sync_workspace(
+        session: dict[str, Any],
+        report: Callable[[str, int], None] | None = None,
+    ) -> dict[str, Any]:
+        def progress(phase: str, percent: int) -> None:
+            if report is not None:
+                report(phase, percent)
+
         workspace_key = session["workspace_key"]
+        progress("正在准备刷新任务", 2)
         raw_settings = db.get_settings(workspace_key)
         if not raw_settings:
             raise AppError(409, "SETTINGS_REQUIRED", "请先完成工作区配置，再同步 PingCode 数据。")
@@ -530,12 +539,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if session.get("demo"):
             cached = db.list_workitems(workspace_key, project_ids)
             now = time.time()
-            db.replace_workitems(workspace_key, project_ids, cached, now)
             ship_data = (
                 db.get_ship_data(workspace_key, cfg.product_id)
                 if cfg.product_id
-                else {"ideas": [], "tickets": []}
+                else {"ideas": [], "tickets": [], "relations": []}
             )
+            progress("正在写入演示缓存", 60)
+            db.commit_refresh_snapshot(
+                workspace_key,
+                project_ids,
+                cached,
+                cfg.product_id,
+                ship_data["tickets"],
+                ship_data["ideas"],
+                ship_data["relations"],
+                now,
+            )
+            progress("同步完成", 100)
             return {
                 "synced_at": now,
                 "projects": len(project_ids),
@@ -547,77 +567,98 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             }
 
         catalog_by_id = {project["id"]: project for project in db.get_catalog(workspace_key)}
+        total_units = len(project_ids) + (1 if cfg.product_id else 0)
+        completed_projects = 0
+        ship_completed = not bool(cfg.product_id)
+
+        def report_units() -> None:
+            completed = completed_projects + (1 if cfg.product_id and ship_completed else 0)
+            percent = 5 + int(80 * completed / max(total_units, 1))
+            progress(f"正在同步 PingCode 数据（{completed}/{total_units}）", percent)
+
+        report_units()
         client = new_client(session)
         async with client:
             semaphore = asyncio.Semaphore(3)
 
             async def load_project(project_id: str) -> tuple[str, list[dict[str, Any]]]:
                 async with semaphore:
-                    return project_id, await client.list_workitems(project_id)
+                    try:
+                        return project_id, await client.list_workitems(project_id)
+                    finally:
+                        nonlocal completed_projects
+                        completed_projects += 1
+                        report_units()
 
             async def load_ship() -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
-                assert cfg.product_id
-                tickets_result, ideas_result = await asyncio.gather(
-                    client.get_all("/v2/ship/tickets", {"product_id": cfg.product_id}),
-                    client.get_all("/v2/ship/ideas", {"product_id": cfg.product_id}),
-                    return_exceptions=True,
-                )
-                for result in (tickets_result, ideas_result):
-                    if isinstance(result, BaseException):
-                        if isinstance(result, (AppError, UpstreamError)):
-                            raise result
-                        raise UpstreamError(502, "PINGCODE_BAD_RESPONSE", "读取产品管理工单/需求失败。") from result
-                tickets = tickets_result if isinstance(tickets_result, list) else []
-                ideas = ideas_result if isinstance(ideas_result, list) else []
-                relation_semaphore = asyncio.Semaphore(5)
+                nonlocal ship_completed
+                try:
+                    assert cfg.product_id
+                    progress("正在同步产品需求、来源工单与关联", 80)
+                    tickets_result, ideas_result = await asyncio.gather(
+                        client.get_all("/v2/ship/tickets", {"product_id": cfg.product_id}),
+                        client.get_all("/v2/ship/ideas", {"product_id": cfg.product_id}),
+                        return_exceptions=True,
+                    )
+                    for result in (tickets_result, ideas_result):
+                        if isinstance(result, BaseException):
+                            if isinstance(result, (AppError, UpstreamError)):
+                                raise result
+                            raise UpstreamError(502, "PINGCODE_BAD_RESPONSE", "读取产品管理工单/需求失败。") from result
+                    tickets = tickets_result if isinstance(tickets_result, list) else []
+                    ideas = ideas_result if isinstance(ideas_result, list) else []
+                    relation_semaphore = asyncio.Semaphore(5)
 
-                async def load_idea_relations(idea_id: str) -> list[Any]:
-                    async with relation_semaphore:
-                        return await asyncio.gather(
-                            client.get_all(
-                                "/v2/relations",
-                                {
-                                    "principal_type": "idea",
-                                    "principal_id": idea_id,
-                                    "target_type": "ticket",
-                                },
-                            ),
-                            client.get_all(
-                                "/v2/relations",
-                                {
-                                    "principal_type": "idea",
-                                    "principal_id": idea_id,
-                                    "target_type": "workitem",
-                                },
-                            ),
-                            return_exceptions=True,
-                        )
+                    async def load_idea_relations(idea_id: str) -> list[Any]:
+                        async with relation_semaphore:
+                            return await asyncio.gather(
+                                client.get_all(
+                                    "/v2/relations",
+                                    {
+                                        "principal_type": "idea",
+                                        "principal_id": idea_id,
+                                        "target_type": "ticket",
+                                    },
+                                ),
+                                client.get_all(
+                                    "/v2/relations",
+                                    {
+                                        "principal_type": "idea",
+                                        "principal_id": idea_id,
+                                        "target_type": "workitem",
+                                    },
+                                ),
+                                return_exceptions=True,
+                            )
 
-                relation_results = await asyncio.gather(
-                    *(
-                        load_idea_relations(str(idea["id"]))
-                        for idea in ideas
-                        if isinstance(idea, dict) and idea.get("id")
-                    ),
-                    return_exceptions=True,
-                )
-                relations_by_id: dict[str, dict[str, Any]] = {}
-                for result in relation_results:
-                    if isinstance(result, BaseException):
-                        if isinstance(result, (AppError, UpstreamError)):
-                            raise result
-                        raise UpstreamError(502, "PINGCODE_BAD_RESPONSE", "读取产品需求关联失败。") from result
-                    for relation_result in result:
-                        if isinstance(relation_result, BaseException):
-                            if isinstance(relation_result, (AppError, UpstreamError)):
-                                raise relation_result
-                            raise UpstreamError(502, "PINGCODE_BAD_RESPONSE", "读取产品需求关联失败。") from relation_result
-                        for raw_relation in relation_result:
-                            if isinstance(raw_relation, dict):
-                                normalised = _normalise_relation(raw_relation)
-                                if normalised:
-                                    relations_by_id[normalised["relation_id"]] = normalised
-                return tickets, ideas, list(relations_by_id.values())
+                    relation_results = await asyncio.gather(
+                        *(
+                            load_idea_relations(str(idea["id"]))
+                            for idea in ideas
+                            if isinstance(idea, dict) and idea.get("id")
+                        ),
+                        return_exceptions=True,
+                    )
+                    relations_by_id: dict[str, dict[str, Any]] = {}
+                    for result in relation_results:
+                        if isinstance(result, BaseException):
+                            if isinstance(result, (AppError, UpstreamError)):
+                                raise result
+                            raise UpstreamError(502, "PINGCODE_BAD_RESPONSE", "读取产品需求关联失败。") from result
+                        for relation_result in result:
+                            if isinstance(relation_result, BaseException):
+                                if isinstance(relation_result, (AppError, UpstreamError)):
+                                    raise relation_result
+                                raise UpstreamError(502, "PINGCODE_BAD_RESPONSE", "读取产品需求关联失败。") from relation_result
+                            for raw_relation in relation_result:
+                                if isinstance(raw_relation, dict):
+                                    normalised = _normalise_relation(raw_relation)
+                                    if normalised:
+                                        relations_by_id[normalised["relation_id"]] = normalised
+                    return tickets, ideas, list(relations_by_id.values())
+                finally:
+                    ship_completed = True
+                    report_units()
 
             tasks: list[Any] = [load_project(project_id) for project_id in project_ids]
             if cfg.product_id:
@@ -639,6 +680,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if cfg.product_id and isinstance(ship_result, tuple):
             ship_tickets, ship_ideas, ship_relations = ship_result
 
+        progress("正在校验与整理数据", 88)
         items_by_id: dict[str, dict[str, Any]] = {}
         for project_id, result in zip(project_ids, project_results):
             if isinstance(result, BaseException):
@@ -665,16 +707,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     item["project"] = {**project_value, "id": str(project_value["id"])}
                 items_by_id[str(item["id"])] = item
         now = time.time()
-        db.replace_workitems(workspace_key, project_ids, list(items_by_id.values()), now)
-        if cfg.product_id:
-            db.replace_ship_data(
-                workspace_key,
-                cfg.product_id,
-                ship_tickets,
-                ship_ideas,
-                ship_relations,
-                now,
-            )
+        progress("正在写入本地缓存", 94)
+        db.commit_refresh_snapshot(
+            workspace_key,
+            project_ids,
+            list(items_by_id.values()),
+            cfg.product_id,
+            ship_tickets,
+            ship_ideas,
+            ship_relations,
+            now,
+        )
+        progress("同步完成", 100)
         return {
             "synced_at": now,
             "projects": len(project_ids),
@@ -685,12 +729,47 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "demo": False,
         }
 
+    async def start_refresh_job(
+        session: dict[str, Any],
+    ) -> tuple[SyncJob, bool]:
+        workspace_key = session["workspace_key"]
+        user = session.get("user") if isinstance(session.get("user"), dict) else {}
+        started_by = str(user.get("name") or user.get("username") or "未知用户")
+
+        async def runner(job: SyncJob) -> dict[str, Any]:
+            # The whole load happens before the single atomic DB commit.
+            return await sync_workspace(session, job.report)
+
+        return await app.state.refresh_jobs.trigger(workspace_key, started_by, runner)
+
+    @app.post("/api/sync/jobs")
+    async def start_sync_job(
+        session: dict[str, Any] = Depends(current_session),
+    ) -> dict[str, Any]:
+        """Start the single refresh slot, or join the job already running."""
+        job, reused = await start_refresh_job(session)
+        return {"job": job.public(), "reused": reused}
+
+    @app.get("/api/sync/status")
+    async def sync_status(
+        session: dict[str, Any] = Depends(current_session),
+    ) -> dict[str, Any]:
+        """Lightweight polling endpoint used by every open frontend."""
+        return app.state.refresh_jobs.status(session["workspace_key"])
+
     @app.post("/api/sync")
     async def sync(session: dict[str, Any] = Depends(current_session)) -> dict[str, Any]:
-        workspace_key = session["workspace_key"]
-        lock = app.state.sync_locks.setdefault(workspace_key, asyncio.Lock())
-        async with lock:
-            return await sync_workspace(session)
+        """Backward-compatible blocking sync; it waits on the same single job."""
+        job, _ = await start_refresh_job(session)
+        await RefreshJobManager.wait(job)
+        if job.status == "succeeded" and job.result is not None:
+            return job.result
+        error = job.error or {}
+        raise AppError(
+            int(error.get("status") or 502),
+            str(error.get("code") or "REFRESH_FAILED"),
+            str(error.get("message") or "刷新数据失败，请稍后重试。"),
+        )
 
     # ---------------------------------------------------------------------- board
     def workspace_context(
@@ -746,6 +825,53 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         session: dict[str, Any] = Depends(current_session),
     ) -> dict[str, Any]:
         return board_for_session(session, view, period)
+
+    # ------------------------------------------------------------------ whiteboard
+    @app.get("/api/whiteboard")
+    def get_whiteboard(
+        session: dict[str, Any] = Depends(current_session),
+    ) -> dict[str, Any]:
+        return {"board": db.get_whiteboard(session["workspace_key"])}
+
+    @app.put("/api/whiteboard")
+    def put_whiteboard(
+        body: WhiteboardSave,
+        session: dict[str, Any] = Depends(current_session),
+    ) -> dict[str, Any]:
+        """Optimistic shared scene save (one board per workspace for P0)."""
+        scene = body.scene
+        elements = scene.get("elements")
+        if not isinstance(elements, list) or len(elements) > 15_000:
+            raise AppError(
+                422,
+                "INVALID_WHITEBOARD",
+                "白板场景格式不合法或元素数量超过上限。",
+            )
+        size = len(
+            json.dumps(scene, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        )
+        if size > 16_000_000:
+            raise AppError(
+                413,
+                "WHITEBOARD_TOO_LARGE",
+                "白板内容过大（上限约 16 MB），请减少嵌入图片后重试。",
+            )
+        user = session.get("user") if isinstance(session.get("user"), dict) else {}
+        board = db.save_whiteboard(
+            session["workspace_key"],
+            body.title,
+            scene,
+            body.base_version,
+            str(user.get("id") or ""),
+            str(user.get("name") or "未知用户"),
+        )
+        if board is None:
+            raise AppError(
+                409,
+                "WHITEBOARD_VERSION_CONFLICT",
+                "白板已被其他用户更新。为避免覆盖对方修改，请先重新加载最新版本。",
+            )
+        return {"board": board}
 
     # ----------------------------------------------------------------------- links
     def link_rows(
