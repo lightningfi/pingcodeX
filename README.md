@@ -77,6 +77,7 @@ FastAPI（Python 3.11）
 
 ## 文档
 
+- [业务需求梳理](docs/REQUIREMENTS.md)
 - [架构与数据流](docs/ARCHITECTURE.md)
 - [校验规则与边界](docs/RULES.md)
 - [服务端 API 与 PingCode 接口清单](docs/API.md)
