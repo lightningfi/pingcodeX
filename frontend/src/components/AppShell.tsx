@@ -42,6 +42,7 @@ const SCRUM_MASTER_NAV = [
 const SCRUM_MASTER_READONLY_NAV = [
   { to: "/team", label: "团队计划", icon: CalendarRange },
   { to: "/board", label: "追溯检查", icon: ListTree },
+  { to: "/whiteboard", label: "规划白板", icon: LayoutDashboard },
 ];
 
 const DEVELOPER_NAV = [

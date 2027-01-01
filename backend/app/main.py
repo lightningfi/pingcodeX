@@ -585,6 +585,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 return {
                     **payload,
                     "user": cookie.get("user", payload.get("user")),
+                    "csrf": cookie.get("csrf", payload.get("csrf")),
                     "demo": bool(cookie.get("demo")),
                 }
             payload["_shared_viewer"] = True
@@ -605,6 +606,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "TEAM_OWNER_REQUIRED",
                 "只有创建该团队的 Scrum Master 可以修改该团队的配置、令牌与数据。",
             )
+        return session
+
+    def whiteboard_editor_session(
+        request: Request, session: dict[str, Any] = Depends(viewer_session)
+    ) -> dict[str, Any]:
+        """All team members (including anonymous viewers) may edit the team whiteboard.
+
+        Anonymous viewers resolve their team via X-Team-Key and have no CSRF
+        token; cookie sessions still must present the CSRF header.
+        """
+
+        if session.get("_shared_viewer"):
+            return session
+        supplied = request.headers.get("x-csrf-token", "")
+        expected = str(session.get("csrf") or "")
+        if not expected or not hmac.compare_digest(supplied, expected):
+            raise AppError(403, "CSRF_INVALID", "请求校验失败，请刷新页面后重试。")
         return session
 
     ensure_legacy_team()
@@ -1677,9 +1695,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.put("/api/whiteboard")
     def put_whiteboard(
         body: WhiteboardSave,
-        session: dict[str, Any] = Depends(workspace_owner_session),
+        session: dict[str, Any] = Depends(whiteboard_editor_session),
     ) -> dict[str, Any]:
-        """Optimistic shared scene save (one board per workspace for P0)."""
+        """Shared scene save; all team members may edit, version-checked."""
         scene = body.scene
         elements = scene.get("elements")
         if not isinstance(elements, list) or len(elements) > 15_000:

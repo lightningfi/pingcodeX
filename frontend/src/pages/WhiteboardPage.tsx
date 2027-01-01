@@ -13,6 +13,7 @@ import {
   getSceneVersion,
   getVisibleSceneBounds,
   serializeAsJSON,
+  viewportCoordsToSceneCoords,
 } from "@excalidraw/excalidraw";
 import "@excalidraw/excalidraw/index.css";
 import type {
@@ -29,14 +30,15 @@ import {
   Save,
   Search,
 } from "lucide-react";
-import { ApiError, api, errorMessage } from "../api";
+import { ApiError, api, errorMessage, readStoredTeamKey, setTeamRequestContext } from "../api";
 import { NodeInspector } from "../components/NodeInspector";
 import { useToast } from "../components/Toast";
+import { setBrandOverrideTeam } from "../teamBrand";
 import type {
-  AuthSession,
   BoardResponse,
   PlanNode,
   Role,
+  SessionInfo,
   WhiteboardBoard,
 } from "../types";
 import {
@@ -48,7 +50,7 @@ import {
 } from "../utils";
 
 interface WhiteboardPageProps {
-  session: AuthSession;
+  session: SessionInfo;
   onSessionExpired: (message: string) => void;
   dataRevision?: number;
 }
@@ -123,6 +125,14 @@ function readCardMeta(element: { customData?: unknown }): CardMeta | null {
 function readColumnMarker(element: { customData?: unknown }): boolean {
   const data = readTraceboardData(element);
   return Boolean(data && data.kind === COLUMN_KIND);
+}
+
+function readLinkTarget(element: { customData?: unknown }): string | null {
+  const custom = element.customData as { traceboardLink?: unknown } | undefined;
+  const data = custom?.traceboardLink;
+  if (!data || typeof data !== "object") return null;
+  const url = (data as Record<string, unknown>).url;
+  return typeof url === "string" && /^https?:\/\//i.test(url) ? url : null;
 }
 
 function extractCardIds(elements: readonly { customData?: unknown }[]): Set<string> {
@@ -255,100 +265,222 @@ function buildCardElements(item: PlanNode, x: number, y: number): ExcalidrawElem
   const htmlUrl = item.html_url && /^https?:\/\//i.test(item.html_url) ? item.html_url : null;
   const meta = { traceboard: cardMetaFor(item) };
   const owner = item.assignee?.name || "未分配";
+  const ownerInitials = item.assignee ? initials(item.assignee.name || "?") : "?";
   const dateText = item.start || item.due ? formatRange(item.start, item.due) : "未排期";
+  const roleLabel = ROLE_SHORT[item.role] || "工作项";
   const titleText = normalizeTitle(item.title, 19.2, 2);
-  const lines: CardTextLine[] = [];
-  lines.push({
-    y: 12,
-    fontSize: 12,
-    color: palette.stroke,
-    text: `${item.key}  ·  ${ROLE_SHORT[item.role] || "工作项"}`,
-  });
-  const titleY = 34;
-  lines.push({ y: titleY, text: titleText, fontSize: 15, color: "#1f2b26" });
-  let cursor = titleY + titleText.split("\n").length * 20 + 7;
-  const pushLine = (
-    text: string,
-    options: { size?: number; color?: string; advance?: number } = {},
-  ) => {
-    const size = options.size ?? 11;
-    lines.push({ y: cursor, text, fontSize: size, color: options.color ?? "#56645d" });
-    cursor += options.advance ?? Math.max(15, size * 1.45);
-  };
-  const gap = (amount = 3) => {
-    cursor += amount;
-  };
-
-  if (item.role === "requirement") {
-    pushLine(`负责人：${owner}`);
-    pushLine(`排期：${dateText}`);
-    gap(2);
-    const features = item.children.filter((child) => child.role === "feature");
-    if (features.length === 0) {
-      pushLine("关联特性：无", { color: "#7a6752" });
-    } else {
-      const featureEstimates = features
-        .map((feature) => feature.estimate_hours)
-        .filter((hours): hours is number => hasEstimate(hours));
-      const missing = features.length - featureEstimates.length;
-      const total = featureEstimates.reduce((sum, hours) => sum + hours, 0);
-      pushLine(
-        `特性 ${features.length} 项 · 特性预估合计 ${formatHours(total)}h${missing > 0 ? `（${missing} 项未填）` : ""}`,
-        { size: 11.5, color: palette.stroke, advance: 17 },
-      );
-      for (const feature of features) {
-        pushLine(cardRowText(feature, 26.5), { size: 11.2, color: "#2b4037", advance: 16 });
-      }
-    }
-  } else if (item.role === "story") {
-    pushLine(`负责人：${owner}`);
-    pushLine(`排期：${dateText}`);
-    gap(2);
-    const tasks = collectDescendantTasks(item);
-    const taskEstimates = tasks
-      .map((task) => task.estimate_hours)
-      .filter((hours): hours is number => hasEstimate(hours));
-    const missing = tasks.length - taskEstimates.length;
-    const taskSum = taskEstimates.reduce((sum, hours) => sum + hours, 0);
-    pushLine(
-      `工时：故事 ${estimateText(item.estimate_hours)} · 子任务合计 ${tasks.length > 0 ? `${formatHours(taskSum)}h` : "—"}${missing > 0 ? `（${missing} 项未填）` : ""}`,
-      { size: 11.3, color: palette.stroke, advance: 17 },
-    );
-    if (tasks.length === 0) {
-      pushLine("子任务：无", { color: "#667c73" });
-    } else {
-      pushLine(`子任务 ${tasks.length} 项 · 预估与负责人`, { size: 10.5, color: "#667c73", advance: 15 });
-      for (const task of tasks) {
-        pushLine(cardRowText(task, 27), { size: 11, color: "#2b4037", advance: 15.5 });
-      }
-    }
-  } else {
-    pushLine(`负责人：${owner}`);
-    pushLine(`预估：${estimateText(item.estimate_hours)} · 排期：${dateText}`);
-  }
-
-  const height = Math.ceil(cursor + 5);
-  const common = {
-    groupIds: [groupId],
+  const W = CARD_WIDTH;
+  const PAD = 16;
+  const innerWidth = W - PAD * 2;
+  const extra: Record<string, unknown>[] = [];
+  const shared = {
     strokeStyle: "solid",
     fillStyle: "solid",
     roughness: 0,
     opacity: 100,
     customData: meta,
   };
+  const pushRect = (
+    prefix: string,
+    rx: number,
+    ry: number,
+    width: number,
+    height: number,
+    backgroundColor: string,
+    strokeColor: string,
+    extraProps: Record<string, unknown> = {},
+  ) => {
+    extra.push({
+      type: "rectangle",
+      id: newId(prefix),
+      x: rx,
+      y: ry,
+      width: Math.max(width, 1),
+      height: Math.max(height, 1),
+      strokeColor,
+      backgroundColor,
+      strokeWidth: 1,
+      roundness: { type: 3 },
+      groupIds: [groupId],
+      ...shared,
+      ...extraProps,
+    });
+  };
+  const pushText = (
+    prefix: string,
+    tx: number,
+    ty: number,
+    text: string,
+    fontSize: number,
+    color: string,
+    extraProps: Record<string, unknown> = {},
+  ) => {
+    extra.push({
+      type: "text",
+      id: newId(prefix),
+      x: tx,
+      y: ty,
+      text,
+      fontSize,
+      fontFamily: FONT_FAMILY.Helvetica,
+      strokeColor: color,
+      textAlign: "left",
+      verticalAlign: "top",
+      groupIds: [groupId],
+      ...shared,
+      ...extraProps,
+    });
+  };
+
+  let cursor = y + 12;
+
+  // Header: key badge + role label
+  const badgeWidth = Math.min(160, Math.max(52, Math.ceil(textUnits(item.key) * 6.6) + 18));
+  pushRect("tbcard-badge", x + PAD, cursor, badgeWidth, 18, "#ffffff", palette.stroke);
+  pushText("tbcard-key", x + PAD + 9, cursor + 3.5, item.key, 10.5, palette.stroke);
+  pushText("tbcard-role", x + PAD + badgeWidth + 8, cursor + 3.5, roleLabel, 10.5, "#5d6c64");
+  cursor += 25;
+
+  // Title
+  const titleLines = Math.max(1, titleText.split("\n").length);
+  pushText("tbcard-title", x + PAD, cursor, titleText, 14.5, "#1f2b26");
+  cursor += titleLines * 19 + 8;
+
+  // Divider under the title
+  pushRect("tbcard-div", x + PAD, cursor, innerWidth, 1, "#d9e3dd", "#d9e3dd", {
+    strokeWidth: 0,
+    roundness: null,
+  });
+  cursor += 9;
+
+  // Owner row: avatar badge + name
+  pushRect("tbcard-avatar", x + PAD, cursor, 22, 22, palette.stroke, palette.stroke);
+  pushText("tbcard-avatar-initials", x + PAD + 5.5, cursor + 5.5, ownerInitials, 9, "#ffffff");
+  pushText("tbcard-owner", x + PAD + 29, cursor + 4.5, `负责人：${owner}`, 11.5, "#2b4037");
+  cursor += 28;
+
+  // Schedule row
+  pushText("tbcard-schedule", x + PAD, cursor, `排期：${dateText}`, 11, "#56645d");
+  cursor += 20;
+
+  const pushBulletRow = (text: string, color: string, size = 11, advance = 16) => {
+    pushRect("tbcard-bullet", x + PAD + 1, cursor + 5, 5, 5, palette.stroke, palette.stroke);
+    pushText("tbcard-row", x + PAD + 13, cursor, text, size, color);
+    cursor += advance;
+  };
+
+  if (item.role === "requirement") {
+    const features = item.children.filter((child) => child.role === "feature");
+    if (features.length === 0) {
+      pushBulletRow("关联特性：无", "#7a6752");
+    } else {
+      const featureEstimates = features
+        .map((feature) => feature.estimate_hours)
+        .filter((hours): hours is number => hasEstimate(hours));
+      const missing = features.length - featureEstimates.length;
+      const total = featureEstimates.reduce((sum, hours) => sum + hours, 0);
+      pushBulletRow(
+        `特性 ${features.length} 项 · 特性预估合计 ${formatHours(total)}h${missing > 0 ? `（${missing} 项未填）` : ""}`,
+        palette.stroke,
+        11,
+        18,
+      );
+      for (const feature of features) {
+        pushBulletRow(cardRowText(feature, 32), "#2b4037", 10.8, 15.5);
+      }
+    }
+  } else if (item.role === "story") {
+    const tasks = collectDescendantTasks(item);
+    const taskEstimates = tasks
+      .map((task) => task.estimate_hours)
+      .filter((hours): hours is number => hasEstimate(hours));
+    const missing = tasks.length - taskEstimates.length;
+    const taskSum = taskEstimates.reduce((sum, hours) => sum + hours, 0);
+    pushBulletRow(
+      `工时：故事 ${estimateText(item.estimate_hours)} · 子任务合计 ${tasks.length > 0 ? `${formatHours(taskSum)}h` : "—"}${missing > 0 ? `（${missing} 项未填）` : ""}`,
+      palette.stroke,
+      11,
+      18,
+    );
+    if (tasks.length === 0) {
+      pushBulletRow("子任务：无", "#667c73");
+    } else {
+      for (const task of tasks) {
+        pushBulletRow(cardRowText(task, 33), "#2b4037", 10.8, 15.5);
+      }
+    }
+  } else {
+    pushBulletRow(`预估：${estimateText(item.estimate_hours)}`, palette.stroke, 11, 18);
+    if (item.role === "feature") {
+      const stories = item.children.filter((child) => child.role === "story");
+      pushBulletRow(`关联故事：${stories.length} 项`, "#56645d", 10.8, 15.5);
+    }
+  }
+
+  cursor += 2;
+
+  // Link area: only this pill opens PingCode; a plain card click just selects it.
+  if (htmlUrl) {
+    const pillWidth = 138;
+    const pillHeight = 24;
+    const pillX = x + W - PAD - pillWidth;
+    const pillY = cursor;
+    const linkData = { traceboardLink: { url: htmlUrl, itemId: item.id } };
+    extra.push({
+      type: "rectangle",
+      id: newId("tbcard-link"),
+      x: pillX,
+      y: pillY,
+      width: pillWidth,
+      height: pillHeight,
+      strokeColor: palette.stroke,
+      backgroundColor: palette.stroke,
+      strokeWidth: 1,
+      roundness: { type: 3 },
+      groupIds: [groupId],
+      strokeStyle: "solid",
+      fillStyle: "solid",
+      roughness: 0,
+      opacity: 100,
+      customData: linkData,
+    });
+    extra.push({
+      type: "text",
+      id: newId("tbcard-link-text"),
+      x: pillX + 16,
+      y: pillY + 6,
+      text: "在 PingCode 打开 ↗",
+      fontSize: 10.5,
+      fontFamily: FONT_FAMILY.Helvetica,
+      strokeColor: "#ffffff",
+      textAlign: "left",
+      verticalAlign: "top",
+      groupIds: [groupId],
+      strokeStyle: "solid",
+      fillStyle: "solid",
+      roughness: 0,
+      opacity: 100,
+      customData: linkData,
+    });
+    cursor += pillHeight + 4;
+  }
+  cursor += 6;
+  const height = Math.ceil(cursor - y);
+
   const skeleton = [
     {
       type: "rectangle",
       id: newId("tbcard-bg"),
       x,
       y,
-      width: CARD_WIDTH,
+      width: W,
       height,
       strokeColor: palette.stroke,
       backgroundColor: palette.bg,
       strokeWidth: 1.25,
       roundness: { type: 3 },
-      ...common,
+      groupIds: [groupId],
+      ...shared,
       ...(htmlUrl ? { link: htmlUrl } : {}),
     },
     {
@@ -362,21 +494,10 @@ function buildCardElements(item: PlanNode, x: number, y: number): ExcalidrawElem
       backgroundColor: palette.stroke,
       strokeWidth: 0,
       roundness: { type: 3 },
-      ...common,
+      groupIds: [groupId],
+      ...shared,
     },
-    ...lines.map((line, index) => ({
-      type: "text",
-      id: newId(`tbcard-line-${index}`),
-      x: x + 18,
-      y: y + line.y,
-      text: line.text,
-      fontSize: line.fontSize,
-      fontFamily: FONT_FAMILY.Helvetica,
-      strokeColor: line.color,
-      textAlign: "left",
-      verticalAlign: "top",
-      ...common,
-    })),
+    ...extra,
   ];
   return convertToExcalidrawElements(skeleton as Parameters<typeof convertToExcalidrawElements>[0], {
     regenerateIds: false,
@@ -485,6 +606,7 @@ function clockLabel(timestamp: number | null | undefined): string {
 }
 
 export default function WhiteboardPage({
+  session,
   onSessionExpired,
   dataRevision = 0,
 }: WhiteboardPageProps) {
@@ -515,6 +637,19 @@ export default function WhiteboardPage({
   const [cardIds, setCardIds] = useState<Set<string>>(new Set());
   const [selectedCard, setSelectedCard] = useState<SelectedCard | null>(null);
   const [inspectorNode, setInspectorNode] = useState<PlanNode | null>(null);
+
+  // Anonymous members open this page from their team board; restore that team
+  // context (and its branding) so they edit the right team's whiteboard.
+  useEffect(() => {
+    if (session.authenticated) return;
+    const storedKey = readStoredTeamKey();
+    if (!storedKey) return;
+    setTeamRequestContext(storedKey);
+    api
+      .resolveTeam(storedKey)
+      .then((response) => setBrandOverrideTeam(response.team))
+      .catch(() => undefined);
+  }, [session.authenticated]);
 
   const apiRef = useRef<ExcalidrawImperativeAPI | null>(null);
   const versionRef = useRef(0);
@@ -912,6 +1047,8 @@ export default function WhiteboardPage({
     };
   };
 
+  // Only the "在 PingCode 打开" link area inside a card opens PingCode. A plain
+  // click on the card only selects it (Excalidraw default), dragging still moves it.
   const handleCanvasPointerUp = (event: ReactPointerEvent<HTMLDivElement>) => {
     const start = canvasClickStartRef.current;
     canvasClickStartRef.current = null;
@@ -929,35 +1066,41 @@ export default function WhiteboardPage({
     const instance = apiRef.current;
     if (!instance) return;
     const appState = instance.getAppState();
-    const selectedIds = appState.selectedElementIds || {};
-    let meta: CardMeta | null = null;
+    const point = viewportCoordsToSceneCoords(
+      { clientX: event.clientX, clientY: event.clientY },
+      appState,
+    );
+    if (!point) return;
     for (const element of instance.getSceneElements()) {
-      if (!selectedIds[element.id]) continue;
-      const candidate = readCardMeta(element);
-      if (candidate) {
-        meta = candidate;
-        break;
+      const url = readLinkTarget(element);
+      if (!url) continue;
+      const width = Number(element.width || 0);
+      const height = Number(element.height || 0);
+      if (
+        point.x >= element.x &&
+        point.x <= element.x + width &&
+        point.y >= element.y &&
+        point.y <= element.y + height
+      ) {
+        window.open(url, "_blank", "noopener,noreferrer");
+        return;
       }
     }
-    if (!meta) return;
-    const url =
-      meta.htmlUrl || workItemsByIdRef.current.get(meta.itemId)?.html_url || null;
-    if (!url || !/^https?:\/\//i.test(url)) return;
-    window.open(url, "_blank", "noopener,noreferrer");
   };
 
   const handleAddCard = (item: PlanNode) => {
     const instance = apiRef.current;
     if (!instance) return;
     const current = instance.getSceneElements();
-    if (current.some((element) => readCardMeta(element)?.itemId === item.id)) {
-      notify(`${item.key} 已在白板中`, "info");
-      return;
-    }
+    // The same work item may be placed many times; each instance is its own group.
+    const cardCount = new Set(
+      current
+        .filter((element) => Boolean(readCardMeta(element)))
+        .map((element) => element.groupIds?.[0] ?? element.id),
+    ).size;
     const [boundsX, boundsY] = getVisibleSceneBounds(instance.getAppState());
-    const count = extractCardIds(current).size;
-    const x = boundsX + 44 + (count % 2) * 356;
-    const y = boundsY + 64 + (Math.floor(count / 2) % 4) * 300;
+    const x = boundsX + 44 + (cardCount % 2) * 356;
+    const y = boundsY + 64 + (Math.floor(cardCount / 2) % 4) * 300;
     const newElements = buildCardElements(item, x, y);
     instance.updateScene({
       elements: [...current, ...newElements],
@@ -967,7 +1110,10 @@ export default function WhiteboardPage({
         ) as { [id: string]: true },
       },
     });
-    notify(`已添加 ${item.key} 卡片；拖动可移动，单击可在 PingCode 打开。`, "success");
+    notify(
+      `已添加 ${item.key} 卡片（可重复添加）；单击选中，点卡片内「在 PingCode 打开」跳转。`,
+      "success",
+    );
   };
 
   const handleAddTemplate = () => {
@@ -1141,7 +1287,7 @@ export default function WhiteboardPage({
           <div className="whiteboard-sidebar-head">
             <div>
               <h2>PingCode 工作项</h2>
-              <p>点「添加卡片」放入白板，点工作项名称查看详情；单击画布卡片可在 PingCode 打开，拖动可移动。卡片快照来自看板缓存，不会写回 PingCode。</p>
+              <p>点「添加卡片」放入白板（同一工作项可重复添加）；单击画布卡片选中，点卡片内「在 PingCode 打开」跳转到对应页面，拖动可移动。卡片快照来自看板缓存，不会写回 PingCode。</p>
             </div>
             <div className="whiteboard-source-row">
               <label htmlFor="whiteboard-period">工作项来源</label>
@@ -1288,13 +1434,13 @@ export default function WhiteboardPage({
                     </button>
                     <button
                       type="button"
-                      className={cn("btn btn-small whiteboard-add-button", !hasCard && "btn-secondary")}
+                      className={cn("btn btn-small whiteboard-add-button", hasCard ? "btn-quiet" : "btn-secondary")}
                       data-testid={`whiteboard-add-${item.key}`}
-                      disabled={hasCard || !editorReady}
+                      disabled={!editorReady}
                       onClick={() => handleAddCard(item)}
                     >
                       {hasCard ? <Check size={14} aria-hidden="true" /> : null}
-                      {hasCard ? "已在白板" : "＋ 添加卡片"}
+                      {hasCard ? "＋ 再添加一张" : "＋ 添加卡片"}
                     </button>
                   </article>
                 );

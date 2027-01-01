@@ -716,11 +716,12 @@ def test_shared_workspace_setup_unlocks_anonymous_read_only_views(client, monkey
     assert client.post("/api/sync/jobs").status_code == 401
     assert client.post("/api/sync").status_code == 401
     whiteboard = {
-        "title": "不应写入",
+        "title": "团队共享白板",
         "scene": {"elements": [], "appState": {}},
         "base_version": 0,
     }
-    assert client.put("/api/whiteboard", json=whiteboard).status_code == 401
+    # The shared planning whiteboard is editable by all team members (R9a/C25).
+    assert client.put("/api/whiteboard", json=whiteboard).status_code == 200
     feature_id, story_id = FakePingCodeClient.payload["links"][0]
     assert (
         client.post(
@@ -822,14 +823,13 @@ def test_shared_workspace_non_owner_is_read_only(client, monkeypatch):
     assert denied_credential.json()["error"]["code"] == "TEAM_OWNER_REQUIRED"
     assert client.post("/api/sync/jobs", headers=other_headers).status_code == 403
     assert client.post("/api/sync", headers=other_headers).status_code == 403
-    assert (
-        client.put(
-            "/api/whiteboard",
-            json={"title": "x", "scene": {"elements": []}, "base_version": 0},
-            headers=other_headers,
-        ).status_code
-        == 403
+    # Any team member may edit the shared planning whiteboard (R9a/C25).
+    shared_whiteboard = client.put(
+        "/api/whiteboard",
+        json={"title": "x", "scene": {"elements": []}, "base_version": 0},
+        headers=other_headers,
     )
+    assert shared_whiteboard.status_code == 200, shared_whiteboard.text
     relogin = client.post(
         "/api/setup/connect",
         json={"token": FakePingCodeClient.valid_token, "base_url": base_url},
@@ -1682,3 +1682,56 @@ def test_team_logo_upload_clear_and_permissions(client, monkeypatch):
     assert cleared.status_code == 200, cleared.text
     assert cleared.json()["team"]["has_logo"] is False
     assert client.get(f"/api/teams/{team_id}/logo").status_code == 404
+def test_anonymous_team_viewer_can_read_and_edit_team_whiteboard(
+    client, monkeypatch
+):
+    monkeypatch.setattr(main_module, "PingCodeClient", FakePingCodeClient)
+    base_url = "https://pingcode.corp.test"
+    def scene(marker: str) -> dict:
+        return {
+            "type": "excalidraw",
+            "version": 2,
+            "elements": [
+                {
+                    "id": marker,
+                    "type": "rectangle",
+                    "x": 10,
+                    "y": 20,
+                    "width": 280,
+                    "height": 120,
+                    "customData": {"traceboard": {"kind": "pingcode-workitem", "key": "NOVA-201"}},
+                }
+            ],
+            "appState": {"viewBackgroundColor": "#ffffff"},
+            "files": {},
+        }
+
+    setup = client.post(
+        "/api/setup/connect",
+        json={"token": FakePingCodeClient.valid_token, "base_url": base_url},
+    )
+    assert setup.status_code == 200, setup.text
+    team_id = setup.json()["active_team"]["id"]
+    headers = {"X-CSRF-Token": setup.json()["csrf_token"]}
+    saved = client.put(
+        "/api/whiteboard",
+        json={"title": "团队白板", "scene": scene("owner-card"), "base_version": 0},
+        headers=headers,
+    )
+    assert saved.status_code == 200, saved.text
+    assert client.delete("/api/session", headers=headers).status_code == 200
+
+    # Anonymous member: no cookie, team resolved via X-Team-Key header.
+    anon_headers = {"X-Team-Key": team_id}
+    fetched = client.get("/api/whiteboard", headers=anon_headers)
+    assert fetched.status_code == 200, fetched.text
+    assert fetched.json()["board"]["scene"]["elements"][0]["id"] == "owner-card"
+
+    edited = client.put(
+        "/api/whiteboard",
+        headers=anon_headers,
+        json={"title": "团队白板", "scene": scene("member-card"), "base_version": 1},
+    )
+    assert edited.status_code == 200, edited.text
+    assert edited.json()["board"]["version"] == 2
+    assert edited.json()["board"]["scene"]["elements"][0]["id"] == "member-card"

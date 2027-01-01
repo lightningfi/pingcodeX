@@ -112,3 +112,4 @@ def test_whiteboard_rejects_invalid_scene_shape(client: TestClient):
         json={"title": "   ", "scene": _scene("e1"), "base_version": 0},
     )
     assert empty_title.status_code == 422
+

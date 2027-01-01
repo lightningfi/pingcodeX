@@ -336,6 +336,24 @@ function SharedViewerRoutes({
           />
         }
       />
+      <Route
+        path="/whiteboard"
+        element={
+          <Suspense
+            fallback={
+              <div className="state-card" data-testid="whiteboard-loading">
+                正在加载规划白板…
+              </div>
+            }
+          >
+            <WhiteboardPage
+              session={session}
+              onSessionExpired={onSessionExpired}
+              dataRevision={dataRevision}
+            />
+          </Suspense>
+        }
+      />
       <Route path="*" element={<Navigate to="/team" replace />} />
     </Routes>
   );
@@ -519,7 +537,8 @@ export default function App() {
     sharedReady &&
     (location.pathname === "/team" ||
       location.pathname === "/board" ||
-      location.pathname.startsWith("/board/"))
+      location.pathname.startsWith("/board/") ||
+      location.pathname === "/whiteboard")
   ) {
     return (
       <SharedViewerApp

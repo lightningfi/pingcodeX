@@ -41,6 +41,20 @@ export function setCsrfToken(value: string): void {
 
 export function setTeamRequestContext(value: string | null): void {
   teamContext = value || "";
+  try {
+    if (teamContext) window.sessionStorage.setItem("traceboard.teamKey", teamContext);
+    else window.sessionStorage.removeItem("traceboard.teamKey");
+  } catch {
+    // sessionStorage may be unavailable; the in-memory value still works.
+  }
+}
+
+export function readStoredTeamKey(): string {
+  try {
+    return window.sessionStorage.getItem("traceboard.teamKey") || "";
+  } catch {
+    return "";
+  }
 }
 
 function errorFromPayload(status: number, payload: unknown): ApiError {

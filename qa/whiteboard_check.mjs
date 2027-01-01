@@ -209,14 +209,18 @@ async function main() {
     await context.route("https://open.pingcode.com/**", (route) =>
       route.fulfill({ status: 200, contentType: "text/html", body: "<html><body>pingcode stub</body></html>" }),
     );
+    const linkPill = firstBoard.scene.elements.find(
+      (element) => element?.customData?.traceboardLink?.url === firstSourceItem.html_url,
+    );
+    assert.ok(linkPill, "card has an inline PingCode link area");
     const canvasBox = await page.locator(".excalidraw__canvas.interactive").boundingBox();
     assert.ok(canvasBox, "Excalidraw interactive canvas visible");
     const savedApp = firstBoard.scene.appState || {};
     const zoom = Number(savedApp.zoom ?? 1);
     const scrollX = Number(savedApp.scrollX ?? 0);
     const scrollY = Number(savedApp.scrollY ?? 0);
-    const clickX = canvasBox.x + (Number(cardBackground.x) + scrollX + Number(cardBackground.width) - 28) * zoom;
-    const clickY = canvasBox.y + (Number(cardBackground.y) + scrollY + 32) * zoom;
+    const clickX = canvasBox.x + (Number(linkPill.x) + scrollX + Number(linkPill.width) / 2) * zoom;
+    const clickY = canvasBox.y + (Number(linkPill.y) + scrollY + Number(linkPill.height) / 2) * zoom;
     const popupPromise = context.waitForEvent("page", { timeout: 6000 });
     await page.mouse.click(clickX, clickY);
     const popup = await popupPromise;
@@ -224,7 +228,7 @@ async function main() {
       .waitForURL(/^https:\/\/open\.pingcode\.com\//, { timeout: 6000 })
       .catch(() => undefined);
     await popup.waitForLoadState("domcontentloaded", { timeout: 3000 }).catch(() => undefined);
-    assert.ok(popup.url().startsWith(firstSourceItem.html_url), `card click opens PingCode: ${popup.url()}`);
+    assert.ok(popup.url().startsWith(firstSourceItem.html_url), `card link area opens PingCode: ${popup.url()}`);
     await popup.close();
     await page.locator('[data-testid="whiteboard-card-details"]').click();
     await page.waitForSelector('[data-testid="node-inspector"]', { timeout: 5000 });
@@ -337,12 +341,12 @@ async function main() {
     assert.equal(finalBoard.version, externalSave.board.version);
     assert.equal(finalBoard.title, externalTitle);
     assert.ok(
-      (await page.locator(`[data-testid="whiteboard-add-${firstKey}"]`).innerText()).includes("已在白板"),
-      "persisted card still shows as added after page reload",
+      (await page.locator(`[data-testid="whiteboard-add-${firstKey}"]`).innerText()).includes("再添加"),
+      "persisted duplicate-capable button after page reload",
     );
     assert.ok(
-      (await page.locator('[data-testid="whiteboard-add-ATLAS-302"]').innerText()).includes("已在白板"),
-      "persisted story card still shows as added after page reload",
+      (await page.locator('[data-testid="whiteboard-add-ATLAS-302"]').innerText()).includes("再添加"),
+      "persisted story button after page reload",
     );
 
     assert.deepEqual(external, [], `external requests are not allowed: ${external.join(", ")}`);
