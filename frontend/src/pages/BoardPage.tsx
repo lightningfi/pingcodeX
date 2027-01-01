@@ -21,6 +21,7 @@ import {
   LayoutGrid,
   Link2,
   ListTree,
+  LockKeyhole,
   RefreshCw,
   Repeat2,
   Search,
@@ -220,6 +221,7 @@ export function BoardPage({
   const [exporting, setExporting] = useState(false);
   const [leaveDrafts, setLeaveDrafts] = useState<Record<string, string>>({});
   const [savingLeave, setSavingLeave] = useState<string | null>(null);
+  const [savingTeamPeriod, setSavingTeamPeriod] = useState(false);
   const [loadError, setLoadError] = useState<ApiError | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
 
@@ -441,6 +443,30 @@ export function BoardPage({
     next.set("view", view);
     next.set("period", value);
     setSearchParams(next);
+  };
+
+  const handleToggleTeamPeriod = async () => {
+    const boardPeriod = board?.scope.period_id;
+    if (!boardPeriod || savingTeamPeriod) return;
+    const currentValue =
+      view === "quarter" ? board?.team_periods?.quarter : board?.team_periods?.sprint;
+    const next = currentValue === boardPeriod ? null : boardPeriod;
+    const unit = view === "quarter" ? "季度" : "迭代";
+    setSavingTeamPeriod(true);
+    try {
+      await api.setTeamPeriod(view, next);
+      notify(
+        next
+          ? `已设为团队当前${unit}：其他成员只会看到该周期`
+          : `已取消团队当前${unit}，恢复默认规则`,
+        "success",
+      );
+      await fetchBoard(true);
+    } catch (err) {
+      notify(errorMessage(err, "设置团队当前周期失败。"), "error");
+    } finally {
+      setSavingTeamPeriod(false);
+    }
   };
 
   const handleSync = async () => {
@@ -840,6 +866,14 @@ export function BoardPage({
   const directLink = directPath ? `${window.location.origin}${directPath}` : null;
   const activeCycle = currentBoard.periods.sprints.find((cycle) => cycle.id === scope.period_id);
   const isCurrentPeriod = isPeriodActive(view, scope.period_id, currentBoard.periods);
+  const teamPeriods = currentBoard.team_periods ?? null;
+  const periodLocked = Boolean(teamPeriods?.locked);
+  const teamPeriodValue = teamPeriods
+    ? view === "quarter"
+      ? teamPeriods.quarter
+      : teamPeriods.sprint
+    : null;
+  const teamPeriodIsSet = Boolean(teamPeriodValue && scope.period_id === teamPeriodValue);
   const totalIssues = Object.values(displayIssueCounts).reduce((total, count) => total + count, 0);
   const workspaceHasRequirementRoots = currentBoard.requirements.length > 0;
   const hasAnyContent = currentBoard.requirements.length > 0;
@@ -957,7 +991,12 @@ export function BoardPage({
             data-testid="period-select"
             value={scope.period_id || ""}
             onChange={(event) => handlePeriodChange(event.target.value)}
-            disabled={!scope.period_id}
+            disabled={!scope.period_id || periodLocked}
+            title={
+              periodLocked
+                ? "当前季度 / 迭代由 Scrum Master 设定，成员只能查看该周期"
+                : "默认规则：季度结束前 30 天内选中下一季度，否则选中当前季度；可手动切换"
+            }
           >
             {!scope.period_id ? <option value="">尚无可用周期</option> : null}
             {periodOptions.map((period) => (
@@ -968,6 +1007,31 @@ export function BoardPage({
           </select>
           <ChevronDown size={15} aria-hidden="true" className="select-chevron" />
         </div>
+        {periodLocked ? (
+          <span
+            className="period-lock-note"
+            data-testid="period-lock-note"
+            title="当前季度 / 迭代由 Scrum Master 设定，成员只能查看该周期"
+          >
+            <LockKeyhole size={12} aria-hidden="true" />
+            团队当前周期
+          </span>
+        ) : scope.period_id ? (
+          <button
+            type="button"
+            className="btn btn-quiet btn-small"
+            data-testid="set-team-period"
+            disabled={savingTeamPeriod}
+            title={
+              teamPeriodIsSet
+                ? "取消后，其他成员恢复按默认规则查看周期"
+                : "设为团队当前周期后，其他成员只会看到该季度 / 迭代"
+            }
+            onClick={() => void handleToggleTeamPeriod()}
+          >
+            {teamPeriodIsSet ? "取消团队当前周期" : "设为团队当前周期"}
+          </button>
+        ) : null}
         {scope.start && scope.end ? (
           <div className="scope-meta">
             <span className="scope-date">

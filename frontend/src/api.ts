@@ -11,6 +11,7 @@ import type {
   SyncResponse,
   SyncStatusResponse,
   TeamPayload,
+  TeamPeriodsState,
   TeamSummary,
   ViewKind,
   WhiteboardBoard,
@@ -193,6 +194,11 @@ export const api = {
     if (periodId) params.set("period", periodId);
     return requestBlob(`/board/export.csv?${params.toString()}`);
   },
+  setTeamPeriod: (kind: "quarter" | "sprint", periodId: string | null) =>
+    request<{ team_periods: TeamPeriodsState }>("/team/periods", {
+      method: "PUT",
+      body: JSON.stringify({ kind, period_id: periodId }),
+    }),
   links: () => request<LinksResponse>("/links"),
   linkSuggestions: () => request<LinkSuggestionsResponse>("/link-suggestions"),
   addLink: (featureId: string, storyId: string) =>

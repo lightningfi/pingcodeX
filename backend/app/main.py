@@ -28,6 +28,7 @@ from .db import Database
 from .demo_data import DEMO_WORKSPACE, demo_user, seed_demo
 from .errors import AppError, UpstreamError
 from .models import (
+    CurrentPeriodUpdate,
     LinkCreate,
     SessionCreate,
     SprintLeaveUpdate,
@@ -286,6 +287,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def can_manage_team(team: dict[str, Any] | None, payload: dict[str, Any]) -> bool:
         if payload.get("demo"):
             return True
+        if payload.get("_shared_viewer"):
+            return False
         if team is None:
             return can_manage_shared(payload)
         owner = team_owner_id(team)
@@ -297,6 +300,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def can_manage_workspace(payload: dict[str, Any]) -> bool:
         if payload.get("demo"):
             return True
+        if payload.get("_shared_viewer"):
+            return False
         team = db.get_team_by_workspace(str(payload.get("workspace_key") or ""))
         return can_manage_team(team, payload)
 
@@ -523,6 +528,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "SHARED_TOKEN_INVALID",
                 "共享工作区配置无效，请 Scrum Master 重新完成首次配置。",
             )
+        payload = {**payload, "_shared_viewer": True}
         return payload
 
     def viewer_session(request: Request) -> dict[str, Any]:
@@ -537,7 +543,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             team = find_team_reference(team_ref)
             if not team:
                 raise AppError(404, "TEAM_NOT_FOUND", "团队不存在或已被删除。")
-            return team_session_payload(team)
+            payload = team_session_payload(team)
+            cookie = optional_cookie_session(request)
+            if cookie is not None and (cookie.get("demo") or can_manage_team(team, cookie)):
+                return {
+                    **payload,
+                    "user": cookie.get("user", payload.get("user")),
+                    "demo": bool(cookie.get("demo")),
+                }
+            payload["_shared_viewer"] = True
+            return payload
         payload = optional_cookie_session(request)
         if payload is not None:
             return payload
@@ -1496,23 +1511,32 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         session: dict[str, Any], view: str, period: str | None
     ) -> dict[str, Any]:
         cfg, items, meta = workspace_context(session)
-        links = db.list_links(session["workspace_key"])
+        workspace_key = session["workspace_key"]
+        can_manage = can_manage_workspace(session)
+        stored_periods = db.get_team_periods(workspace_key)
+        quarter_period = stored_periods.get("quarter") or None
+        sprint_period = stored_periods.get("sprint") or None
+        if not can_manage:
+            forced = quarter_period if view == "quarter" else sprint_period
+            if forced:
+                period = forced
+        links = db.list_links(workspace_key)
         workitem_relations = (
-            db.list_workitem_relations(session["workspace_key"])
+            db.list_workitem_relations(workspace_key)
             if cfg.delivery_mode == "relation"
             else []
         )
-        project_sprints = db.list_sprints(session["workspace_key"])
+        project_sprints = db.list_sprints(workspace_key)
         ship_kwargs: dict[str, Any] = {}
         if cfg.product_id:
-            ship_data = db.get_ship_data(session["workspace_key"], cfg.product_id)
+            ship_data = db.get_ship_data(workspace_key, cfg.product_id)
             ship_kwargs = {
                 "ship_ideas": ship_data["ideas"],
                 "ship_tickets": ship_data["tickets"],
                 "ship_relations": ship_data["relations"],
             }
         try:
-            return build_board(
+            board = build_board(
                 items,
                 links,
                 cfg,
@@ -1524,11 +1548,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 workitem_relations=workitem_relations,
                 project_sprints=project_sprints,
                 prefer_planned_quarter=not bool(session.get("demo")),
-                member_leaves=db.list_member_leaves(session["workspace_key"]),
+                member_leaves=db.list_member_leaves(workspace_key),
                 **ship_kwargs,
             )
         except ValidationError as exc:
             raise AppError(409, "INVALID_SETTINGS", "团队配置已失效，请重新保存。") from exc
+        board["team_periods"] = {
+            "quarter": quarter_period,
+            "sprint": sprint_period,
+            "locked": not can_manage,
+        }
+        return board
 
     @app.get("/api/board")
     def get_board(
@@ -1625,6 +1655,52 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "person_name": body.person_name,
                 "hours": hours,
             },
+        }
+
+    # ---------------------------------------------------------- team current period
+    QUARTER_PERIOD_RE = re.compile(r"^\d{4}-Q[1-4]$")
+
+    @app.put("/api/team/periods")
+    def put_team_period(
+        body: CurrentPeriodUpdate,
+        session: dict[str, Any] = Depends(workspace_owner_session),
+    ) -> dict[str, Any]:
+        """Set (or clear) the team-wide current quarter / sprint for members.
+
+        Other users — anonymous visitors and non-owner Scrum Masters — are then
+        locked to this period on the board views.
+        """
+
+        value = (body.period_id or "").strip()
+        if value:
+            if body.kind == "quarter":
+                if not QUARTER_PERIOD_RE.fullmatch(value):
+                    raise AppError(422, "INVALID_PERIOD", "季度格式应为 YYYY-Q1 到 YYYY-Q4。")
+            else:
+                if not SPRINT_PERIOD_RE.fullmatch(value):
+                    raise AppError(422, "INVALID_PERIOD", "迭代周期格式不匹配。")
+                parts = value.split(":")
+                try:
+                    start = date.fromisoformat(parts[1])
+                    end = date.fromisoformat(parts[2])
+                except (IndexError, ValueError) as exc:
+                    raise AppError(422, "INVALID_PERIOD", "迭代日期无效。") from exc
+                if end < start:
+                    raise AppError(422, "INVALID_PERIOD", "迭代结束日早于开始日。")
+        user = session.get("user") if isinstance(session.get("user"), dict) else {}
+        stored = db.set_team_period(
+            session["workspace_key"],
+            body.kind,
+            value,
+            str(user.get("id") or ""),
+            str(user.get("name") or ""),
+        )
+        return {
+            "team_periods": {
+                "quarter": stored.get("quarter") or None,
+                "sprint": stored.get("sprint") or None,
+                "locked": False,
+            }
         }
 
     # ----------------------------------------------------------------------- links

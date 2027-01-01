@@ -157,6 +157,15 @@ class WhiteboardSave(BaseModel):
         return value.strip()
 
 
+class CurrentPeriodUpdate(BaseModel):
+    """Team-wide current quarter / sprint set by the owning Scrum Master."""
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    kind: Literal["quarter", "sprint"]
+    period_id: str | None = Field(default=None, max_length=64)
+
+
 class SprintLeaveUpdate(BaseModel):
     """Per-person leave hours for one Sprint planning window."""
 

@@ -244,6 +244,12 @@ export interface SprintLoadSummary {
 
 export type DeliveryMode = "relation" | "parent" | "local";
 
+export interface TeamPeriodsState {
+  quarter: string | null;
+  sprint: string | null;
+  locked: boolean;
+}
+
 export interface BoardResponse {
   scope: BoardScope;
   delivery_mode: DeliveryMode;
@@ -261,6 +267,7 @@ export interface BoardResponse {
   periods: Periods;
   sprint_load?: SprintLoadSummary | null;
   quarter_load?: SprintLoadSummary | null;
+  team_periods?: TeamPeriodsState;
 }
 
 export interface SharedWorkspaceInfo {

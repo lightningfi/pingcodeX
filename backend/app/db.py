@@ -200,6 +200,14 @@ class Database:
                     updated_by_name TEXT NOT NULL DEFAULT '',
                     PRIMARY KEY (workspace_key, period_id, person_id)
                 );
+                CREATE TABLE IF NOT EXISTS team_periods (
+                    workspace_key TEXT PRIMARY KEY,
+                    quarter_period TEXT NOT NULL DEFAULT '',
+                    sprint_period TEXT NOT NULL DEFAULT '',
+                    updated_at REAL NOT NULL DEFAULT 0,
+                    updated_by_id TEXT NOT NULL DEFAULT '',
+                    updated_by_name TEXT NOT NULL DEFAULT ''
+                );
                 """
             )
             # Migration: teams gained an immutable owner (creator) distinct from
@@ -1323,6 +1331,54 @@ class Database:
             )
         return float(hours)
 
+    # -------------------------------------------------------------- team periods
+    def get_team_periods(self, workspace_key: str) -> dict[str, str]:
+        """Team-wide current quarter / sprint chosen by the owning Scrum Master."""
+
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT quarter_period, sprint_period FROM team_periods WHERE workspace_key = ?",
+                (workspace_key,),
+            ).fetchone()
+        if not row:
+            return {"quarter": "", "sprint": ""}
+        return {
+            "quarter": str(row["quarter_period"] or ""),
+            "sprint": str(row["sprint_period"] or ""),
+        }
+
+    def set_team_period(
+        self,
+        workspace_key: str,
+        kind: str,
+        period_id: str,
+        updated_by_id: str = "",
+        updated_by_name: str = "",
+        now: float | None = None,
+    ) -> dict[str, str]:
+        now = now if now is not None else time.time()
+        self.ensure_workspace(workspace_key, now)
+        current = self.get_team_periods(workspace_key)
+        current[kind] = period_id or ""
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "INSERT INTO team_periods(workspace_key, quarter_period, sprint_period, "
+                "updated_at, updated_by_id, updated_by_name) VALUES (?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(workspace_key) DO UPDATE SET "
+                "quarter_period = excluded.quarter_period, sprint_period = excluded.sprint_period, "
+                "updated_at = excluded.updated_at, updated_by_id = excluded.updated_by_id, "
+                "updated_by_name = excluded.updated_by_name",
+                (
+                    workspace_key,
+                    current.get("quarter", ""),
+                    current.get("sprint", ""),
+                    now,
+                    updated_by_id,
+                    updated_by_name,
+                ),
+            )
+        return current
+
     # ------------------------------------------------------------------ demo reset
     def reset_workspace(self, workspace_key: str) -> None:
         with self._lock, self._connect() as conn:
@@ -1339,5 +1395,6 @@ class Database:
                 "sprints",
                 "whiteboards",
                 "member_leaves",
+                "team_periods",
             ):
                 conn.execute(f"DELETE FROM {table} WHERE workspace_key = ?", (workspace_key,))

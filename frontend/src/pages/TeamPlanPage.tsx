@@ -2265,7 +2265,12 @@ export function TeamPlanPage({
               data-testid="team-period-select"
               value={board.scope.period_id || ""}
               onChange={(event) => changePeriod(event.target.value)}
-              disabled={!board.scope.period_id}
+              disabled={!board.scope.period_id || Boolean(board.team_periods?.locked)}
+              title={
+                board.team_periods?.locked
+                  ? "当前季度 / 迭代由 Scrum Master 设定，成员只能查看该周期"
+                  : "默认规则：季度结束前 30 天内选中下一季度，否则选中当前季度；可手动切换"
+              }
             >
               {!board.scope.period_id ? <option value="">尚无可用周期</option> : null}
               {periodOptions.map((option) => (
@@ -2274,6 +2279,15 @@ export function TeamPlanPage({
             </select>
             <ChevronDown size={15} aria-hidden="true" className="select-chevron" />
           </div>
+          {board.team_periods?.locked ? (
+            <span
+              className="period-lock-note"
+              data-testid="team-period-lock-note"
+              title="当前季度 / 迭代由 Scrum Master 设定，成员只能查看该周期"
+            >
+              团队当前周期
+            </span>
+          ) : null}
           {board.scope.start && board.scope.end ? (
             <div className="scope-meta">
               <span className="scope-date">{formatRange(board.scope.start, board.scope.end)}</span>

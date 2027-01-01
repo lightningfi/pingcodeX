@@ -945,6 +945,113 @@ def test_each_scrum_master_owns_only_the_team_they_created(client, monkeypatch):
     assert denied_leave.json()["error"]["code"] == "TEAM_OWNER_REQUIRED"
 
 
+def test_team_current_period_locks_other_users_to_the_pinned_quarter_and_sprint(
+    client, monkeypatch
+):
+    class OtherUserPingCodeClient(FakePingCodeClient):
+        async def myself(self):
+            return {
+                "id": "pc-user-2",
+                "name": "另一位成员",
+                "email": "other@corp.local",
+                "timezone": "Asia/Shanghai",
+            }
+
+    monkeypatch.setattr(main_module, "PingCodeClient", FakePingCodeClient)
+    base_url = "https://pingcode.corp.test"
+    setup = client.post(
+        "/api/setup/connect",
+        json={"token": FakePingCodeClient.valid_token, "base_url": base_url},
+    )
+    assert setup.status_code == 200, setup.text
+    owner_headers = {"X-CSRF-Token": setup.json()["csrf_token"]}
+    settings = FakePingCodeClient.payload["settings"]
+    assert client.put("/api/settings", json=settings, headers=owner_headers).status_code == 200
+    assert client.post("/api/sync", headers=owner_headers).status_code == 200
+
+    quarter_board = client.get("/api/board?view=quarter").json()
+    assert quarter_board["team_periods"] == {"quarter": None, "sprint": None, "locked": False}
+    quarter_id = quarter_board["scope"]["period_id"]
+    sprint_id = client.get("/api/board?view=sprint").json()["scope"]["period_id"]
+
+    pinned_quarter = client.put(
+        "/api/team/periods",
+        json={"kind": "quarter", "period_id": quarter_id},
+        headers=owner_headers,
+    )
+    assert pinned_quarter.status_code == 200, pinned_quarter.text
+    assert pinned_quarter.json()["team_periods"]["quarter"] == quarter_id
+    pinned_sprint = client.put(
+        "/api/team/periods",
+        json={"kind": "sprint", "period_id": sprint_id},
+        headers=owner_headers,
+    )
+    assert pinned_sprint.status_code == 200, pinned_sprint.text
+    assert pinned_sprint.json()["team_periods"]["sprint"] == sprint_id
+
+    bad_quarter = client.put(
+        "/api/team/periods",
+        json={"kind": "quarter", "period_id": "2026-Q9"},
+        headers=owner_headers,
+    )
+    assert bad_quarter.status_code == 422
+    bad_sprint = client.put(
+        "/api/team/periods",
+        json={"kind": "sprint", "period_id": "sprint:2026-12-30:2026-12-17"},
+        headers=owner_headers,
+    )
+    assert bad_sprint.status_code == 422
+
+    # The owner is never locked and can still inspect another quarter.
+    owner_other = client.get("/api/board?view=quarter&period=2026-Q1").json()
+    assert owner_other["team_periods"]["locked"] is False
+    assert owner_other["scope"]["period_id"] == "2026-Q1"
+    assert client.delete("/api/session", headers=owner_headers).status_code == 200
+
+    monkeypatch.setattr(main_module, "PingCodeClient", OtherUserPingCodeClient)
+    login = client.post(
+        "/api/session",
+        json={"token": FakePingCodeClient.valid_token, "base_url": base_url},
+    )
+    assert login.status_code == 200, login.text
+    other_headers = {"X-CSRF-Token": login.json()["csrf_token"]}
+    assert login.json()["can_manage"] is False
+    team_id = login.json()["active_team"]["id"]
+
+    locked_quarter = client.get("/api/board?view=quarter").json()
+    assert locked_quarter["team_periods"] == {
+        "quarter": quarter_id,
+        "sprint": sprint_id,
+        "locked": True,
+    }
+    assert locked_quarter["scope"]["period_id"] == quarter_id
+    forced_quarter = client.get("/api/board?view=quarter&period=2026-Q1").json()
+    assert forced_quarter["scope"]["period_id"] == quarter_id
+    assert client.get("/api/board?view=sprint").json()["scope"]["period_id"] == sprint_id
+    forced_sprint = client.get(
+        "/api/board?view=sprint&period=sprint:2020-01-01:2020-01-10"
+    ).json()
+    assert forced_sprint["scope"]["period_id"] == sprint_id
+
+    denied = client.put(
+        "/api/team/periods",
+        json={"kind": "quarter", "period_id": "2026-Q1"},
+        headers=other_headers,
+    )
+    assert denied.status_code == 403
+    assert denied.json()["error"]["code"] == "TEAM_OWNER_REQUIRED"
+
+    # Anonymous member view through the direct team header is locked too.
+    assert client.delete("/api/session", headers=other_headers).status_code == 200
+    anonymous = client.get(
+        "/api/board?view=quarter&period=2026-Q1",
+        headers={"X-Team-Key": team_id},
+    )
+    assert anonymous.status_code == 200, anonymous.text
+    assert anonymous.json()["team_periods"]["locked"] is True
+    assert anonymous.json()["scope"]["period_id"] == quarter_id
+
+
 def test_scrum_master_creates_teams_with_isolated_team_data(client, monkeypatch):
     monkeypatch.setattr(main_module, "PingCodeClient", FakePingCodeClient)
     base_url = "https://pingcode.corp.test"
