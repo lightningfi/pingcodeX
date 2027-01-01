@@ -86,6 +86,8 @@ class Database:
                     sealed_token TEXT NOT NULL,
                     configured_by_id TEXT NOT NULL DEFAULT '',
                     configured_by_name TEXT NOT NULL DEFAULT '',
+                    created_by_id TEXT NOT NULL DEFAULT '',
+                    created_by_name TEXT NOT NULL DEFAULT '',
                     created_at REAL NOT NULL,
                     updated_at REAL NOT NULL
                 );
@@ -188,6 +190,22 @@ class Database:
                     updated_by_name TEXT NOT NULL DEFAULT ''
                 );
                 """
+            )
+            # Migration: teams gained an immutable owner (creator) distinct from
+            # configured_by_* (which is overwritten when the team token changes).
+            team_columns = {row["name"] for row in conn.execute("PRAGMA table_info(teams)")}
+            if "created_by_id" not in team_columns:
+                conn.execute(
+                    "ALTER TABLE teams ADD COLUMN created_by_id TEXT NOT NULL DEFAULT ''"
+                )
+            if "created_by_name" not in team_columns:
+                conn.execute(
+                    "ALTER TABLE teams ADD COLUMN created_by_name TEXT NOT NULL DEFAULT ''"
+                )
+            conn.execute(
+                "UPDATE teams SET created_by_id = configured_by_id, "
+                "created_by_name = configured_by_name "
+                "WHERE (created_by_id IS NULL OR created_by_id = '') AND configured_by_id != ''"
             )
 
     # ------------------------------------------------------------------ sessions
@@ -463,8 +481,9 @@ class Database:
             conn.execute(
                 "INSERT INTO teams("
                 "id, name, normalized_name, description, workspace_key, base_url, "
-                "sealed_token, configured_by_id, configured_by_name, created_at, updated_at"
-                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "sealed_token, configured_by_id, configured_by_name, created_by_id, "
+                "created_by_name, created_at, updated_at"
+                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     team_id,
                     name,
@@ -473,6 +492,8 @@ class Database:
                     workspace_key,
                     base_url,
                     sealed_token,
+                    configured_by_id,
+                    configured_by_name,
                     configured_by_id,
                     configured_by_name,
                     now,

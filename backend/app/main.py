@@ -277,7 +277,39 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         user = payload.get("user") if isinstance(payload.get("user"), dict) else {}
         return str(user.get("id") or "") == str(shared.get("configured_by_id") or "")
 
-    def team_public(team: dict[str, Any]) -> dict[str, Any]:
+    def team_owner_id(team: dict[str, Any]) -> str:
+        """Immutable creator of a team; falls back to configured_by_id for old rows."""
+
+        return str(team.get("created_by_id") or team.get("configured_by_id") or "")
+
+    def can_manage_team(team: dict[str, Any] | None, payload: dict[str, Any]) -> bool:
+        if payload.get("demo"):
+            return True
+        if team is None:
+            return can_manage_shared(payload)
+        owner = team_owner_id(team)
+        if not owner:
+            return True
+        user = payload.get("user") if isinstance(payload.get("user"), dict) else {}
+        return str(user.get("id") or "") == owner
+
+    def can_manage_workspace(payload: dict[str, Any]) -> bool:
+        if payload.get("demo"):
+            return True
+        team = db.get_team_by_workspace(str(payload.get("workspace_key") or ""))
+        return can_manage_team(team, payload)
+
+    def ensure_team_owner(session: dict[str, Any], team: dict[str, Any]) -> None:
+        if not can_manage_team(team, session):
+            raise AppError(
+                403,
+                "TEAM_OWNER_REQUIRED",
+                "只有创建该团队的 Scrum Master 可以修改该团队。",
+            )
+
+    def team_public(
+        team: dict[str, Any], viewer: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
         meta = db.workspace_meta(team["workspace_key"])
         projects: list[dict[str, Any]] = []
         raw_settings = db.get_settings(team["workspace_key"])
@@ -314,7 +346,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "synced_at": meta.get("synced_at"),
             "synced_items": meta.get("synced_items") or 0,
             "projects": projects,
-            "created_by_name": team["configured_by_name"],
+            "created_by_name": team.get("created_by_name") or team["configured_by_name"],
+            "can_manage": can_manage_team(team, viewer) if viewer is not None else False,
             "created_at": team["created_at"],
             "updated_at": team["updated_at"],
         }
@@ -359,8 +392,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if stored.get("id"):
             return stored
         return {
-            "id": str(team.get("configured_by_id") or ""),
-            "name": str(team.get("configured_by_name") or "PingCode 用户"),
+            "id": str(team.get("created_by_id") or team.get("configured_by_id") or ""),
+            "name": str(
+                team.get("created_by_name") or team.get("configured_by_name") or "PingCode 用户"
+            ),
             "username": "",
             "email": None,
         }
@@ -407,7 +442,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if not team_id:
             return None
         team = db.get_team(str(team_id))
-        return team_public(team) if team else None
+        return team_public(team, payload) if team else None
 
     def unauth_payload() -> dict[str, Any]:
         return {
@@ -428,7 +463,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "allow_demo": settings.allow_demo,
             "timezone": settings.plan_timezone,
             "shared": shared_workspace_info(),
-            "can_manage": can_manage_shared(payload),
+            "can_manage": can_manage_workspace(payload),
             "active_team": active_team_public(payload),
         }
 
@@ -507,20 +542,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return payload
         return shared_session()
 
-    def manage_session(
+    def workspace_owner_session(
         session: dict[str, Any] = Depends(current_session),
     ) -> dict[str, Any]:
-        """Only the PingCode user who initialized the shared workspace may manage it."""
+        """Team-level writes require the Scrum Master who created that team."""
 
-        shared = db.get_shared_workspace()
-        if shared and not session.get("demo") and shared.get("configured_by_id"):
-            user = session.get("user") if isinstance(session.get("user"), dict) else {}
-            if str(user.get("id") or "") != str(shared.get("configured_by_id") or ""):
-                raise AppError(
-                    403,
-                    "SCRUM_MASTER_REQUIRED",
-                    "只有平台 Scrum Master 可以修改团队令牌、团队关系或数据。",
-                )
+        if not can_manage_workspace(session):
+            raise AppError(
+                403,
+                "TEAM_OWNER_REQUIRED",
+                "只有创建该团队的 Scrum Master 可以修改该团队的配置、令牌与数据。",
+            )
         return session
 
     ensure_legacy_team()
@@ -764,9 +796,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return normalized
 
     @app.get("/api/teams")
-    def list_teams(session: dict[str, Any] = Depends(manage_session)) -> dict[str, Any]:
+    def list_teams(session: dict[str, Any] = Depends(current_session)) -> dict[str, Any]:
         ensure_legacy_team()
-        return {"teams": [team_public(team) for team in db.list_teams()]}
+        return {"teams": [team_public(team, session) for team in db.list_teams()]}
 
     @app.get("/api/teams/resolve")
     def resolve_team(key: str = Query(min_length=1, max_length=120)) -> dict[str, Any]:
@@ -778,7 +810,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/api/session/team")
     def switch_team(
-        body: TeamSwitch, session: dict[str, Any] = Depends(manage_session)
+        body: TeamSwitch, session: dict[str, Any] = Depends(current_session)
     ) -> JSONResponse:
         if session.get("demo"):
             raise AppError(409, "TEAM_SWITCH_DEMO_UNSUPPORTED", "演示工作区不参与团队切换。")
@@ -792,7 +824,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/api/teams")
     def create_team(
-        body: TeamCreate, session: dict[str, Any] = Depends(manage_session)
+        body: TeamCreate, session: dict[str, Any] = Depends(current_session)
     ) -> JSONResponse:
         if session.get("demo"):
             raise AppError(409, "TEAM_CREATE_DEMO_UNSUPPORTED", "演示工作区不支持创建团队。")
@@ -827,22 +859,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def update_team(
         team_id: str,
         body: TeamCreate,
-        session: dict[str, Any] = Depends(manage_session),
+        session: dict[str, Any] = Depends(current_session),
     ) -> dict[str, Any]:
         existing = db.get_team(team_id)
         if existing is None:
             raise AppError(404, "TEAM_NOT_FOUND", "团队不存在或已被删除。")
+        ensure_team_owner(session, existing)
         normalized = ensure_team_name_available(body.name, exclude_id=team_id)
         db.update_team(team_id, body.name, normalized, body.description)
         row = db.get_team(team_id)
         assert row is not None
-        return {"team": team_public(row)}
+        return {"team": team_public(row, session)}
 
     @app.put("/api/teams/{team_id}/credential")
     async def update_team_credential(
         team_id: str,
         body: TeamCredentialUpdate,
-        session: dict[str, Any] = Depends(manage_session),
+        session: dict[str, Any] = Depends(current_session),
     ) -> dict[str, Any]:
         """Replace only one team's PAT after validating its own API access."""
 
@@ -851,6 +884,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         team = db.get_team(team_id)
         if team is None:
             raise AppError(404, "TEAM_NOT_FOUND", "团队不存在或已被删除。")
+        ensure_team_owner(session, team)
         base_url = normalize_base_url(str(team["base_url"]))
         token = body.token.strip()
         # The operator is already authenticated and authorized as the platform
@@ -892,12 +926,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
         row = db.get_team(team_id)
         assert row is not None
-        return {"team": team_public(row)}
+        return {"team": team_public(row, session)}
 
     @app.delete("/api/teams/{team_id}")
     def delete_team(
-        team_id: str, session: dict[str, Any] = Depends(manage_session)
+        team_id: str, session: dict[str, Any] = Depends(current_session)
     ) -> dict[str, Any]:
+        existing = db.get_team(team_id)
+        if existing is None:
+            raise AppError(404, "TEAM_NOT_FOUND", "团队不存在或已被删除。")
+        ensure_team_owner(session, existing)
         if not db.delete_team(team_id):
             raise AppError(404, "TEAM_NOT_FOUND", "团队不存在或已被删除。")
         return {"ok": True}
@@ -1075,7 +1113,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.put("/api/settings")
     def put_settings(
         body: WorkspaceSettings,
-        session: dict[str, Any] = Depends(manage_session),
+        session: dict[str, Any] = Depends(workspace_owner_session),
     ) -> dict[str, Any]:
         workspace_key = session["workspace_key"]
         catalog = db.get_catalog(workspace_key)
@@ -1407,7 +1445,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/api/sync/jobs")
     async def start_sync_job(
-        session: dict[str, Any] = Depends(manage_session),
+        session: dict[str, Any] = Depends(workspace_owner_session),
     ) -> dict[str, Any]:
         """Start the single refresh slot, or join the job already running."""
         job, reused = await start_refresh_job(session)
@@ -1421,7 +1459,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return app.state.refresh_jobs.status(session["workspace_key"])
 
     @app.post("/api/sync")
-    async def sync(session: dict[str, Any] = Depends(manage_session)) -> dict[str, Any]:
+    async def sync(session: dict[str, Any] = Depends(workspace_owner_session)) -> dict[str, Any]:
         """Backward-compatible blocking sync; it waits on the same single job."""
         job, _ = await start_refresh_job(session)
         await RefreshJobManager.wait(job)
@@ -1508,7 +1546,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.put("/api/whiteboard")
     def put_whiteboard(
         body: WhiteboardSave,
-        session: dict[str, Any] = Depends(manage_session),
+        session: dict[str, Any] = Depends(workspace_owner_session),
     ) -> dict[str, Any]:
         """Optimistic shared scene save (one board per workspace for P0)."""
         scene = body.scene
@@ -1611,7 +1649,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/api/links")
     def add_link(
-        body: LinkCreate, session: dict[str, Any] = Depends(manage_session)
+        body: LinkCreate, session: dict[str, Any] = Depends(workspace_owner_session)
     ) -> dict[str, Any]:
         cfg, items, _ = workspace_context(session)
         by_id = {str(item["id"]): item for item in items}
@@ -1648,7 +1686,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def delete_link(
         feature_id: str,
         story_id: str,
-        session: dict[str, Any] = Depends(manage_session),
+        session: dict[str, Any] = Depends(workspace_owner_session),
     ) -> dict[str, Any]:
         removed = db.remove_link(session["workspace_key"], feature_id, story_id)
         if not removed:

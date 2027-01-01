@@ -716,18 +716,18 @@ def test_shared_workspace_non_owner_is_read_only(client, monkeypatch):
     assert body["can_manage"] is False
     other_headers = {"X-CSRF-Token": body["csrf_token"]}
 
-    # The workspace is readable, but only its initializing SM can manage it.
+    # The workspace is readable, but only its owning SM can manage it.
     assert client.get("/api/board").status_code == 200
     denied = client.put("/api/settings", json=settings, headers=other_headers)
     assert denied.status_code == 403
-    assert denied.json()["error"]["code"] == "SCRUM_MASTER_REQUIRED"
+    assert denied.json()["error"]["code"] == "TEAM_OWNER_REQUIRED"
     denied_credential = client.put(
         f"/api/teams/{team_id}/credential",
         json={"token": FakePingCodeClient.valid_token},
         headers=other_headers,
     )
     assert denied_credential.status_code == 403
-    assert denied_credential.json()["error"]["code"] == "SCRUM_MASTER_REQUIRED"
+    assert denied_credential.json()["error"]["code"] == "TEAM_OWNER_REQUIRED"
     assert client.post("/api/sync/jobs", headers=other_headers).status_code == 403
     assert client.post("/api/sync", headers=other_headers).status_code == 403
     assert (
@@ -745,6 +745,100 @@ def test_shared_workspace_non_owner_is_read_only(client, monkeypatch):
     )
     assert relogin.status_code == 403
     assert relogin.json()["error"]["code"] == "SCRUM_MASTER_REQUIRED"
+
+
+def test_each_scrum_master_owns_only_the_team_they_created(client, monkeypatch):
+    class OtherUserPingCodeClient(FakePingCodeClient):
+        async def myself(self):
+            return {
+                "id": "pc-user-2",
+                "name": "第二位 Scrum Master",
+                "email": "second-sm@corp.local",
+                "timezone": "Asia/Shanghai",
+            }
+
+    monkeypatch.setattr(main_module, "PingCodeClient", FakePingCodeClient)
+    base_url = "https://pingcode.corp.test"
+    setup = client.post(
+        "/api/setup/connect",
+        json={"token": FakePingCodeClient.valid_token, "base_url": base_url},
+    )
+    assert setup.status_code == 200, setup.text
+    owner_team = setup.json()["active_team"]
+    owner_headers = {"X-CSRF-Token": setup.json()["csrf_token"]}
+    settings = FakePingCodeClient.payload["settings"]
+    assert client.put("/api/settings", json=settings, headers=owner_headers).status_code == 200
+    assert client.post("/api/sync", headers=owner_headers).status_code == 200
+    assert client.delete("/api/session", headers=owner_headers).status_code == 200
+
+    # A second Scrum Master logs in with their own PingCode identity.
+    monkeypatch.setattr(main_module, "PingCodeClient", OtherUserPingCodeClient)
+    login = client.post(
+        "/api/session",
+        json={"token": FakePingCodeClient.valid_token, "base_url": base_url},
+    )
+    assert login.status_code == 200, login.text
+    body = login.json()
+    assert body["user"]["id"] == "pc-user-2"
+    assert body["can_manage"] is False
+    other_headers = {"X-CSRF-Token": body["csrf_token"]}
+
+    listed = {team["id"]: team for team in client.get("/api/teams").json()["teams"]}
+    assert listed[owner_team["id"]]["can_manage"] is False
+
+    # The second SM creates a team of their own and becomes its owner.
+    created = client.post(
+        "/api/teams",
+        json={"name": "Second SM Team", "description": "第二位 SM 自己的团队"},
+        headers=other_headers,
+    )
+    assert created.status_code == 200, created.text
+    created_body = created.json()
+    assert created_body["can_manage"] is True
+    own_team = created_body["active_team"]
+    assert own_team["can_manage"] is True
+    assert own_team["id"] != owner_team["id"]
+    own_headers = {"X-CSRF-Token": created_body["csrf_token"]}
+
+    listed_after = {team["id"]: team for team in client.get("/api/teams").json()["teams"]}
+    assert listed_after[own_team["id"]]["can_manage"] is True
+    assert listed_after[owner_team["id"]]["can_manage"] is False
+
+    # Owners can configure and sync their own team.
+    assert client.get("/api/catalog").status_code == 200
+    assert client.put("/api/settings", json=settings, headers=own_headers).status_code == 200
+    assert client.post("/api/sync", headers=own_headers).status_code == 200
+
+    # But cannot rename, delete or re-credential a team created by someone else.
+    denied_update = client.put(
+        f"/api/teams/{owner_team['id']}",
+        json={"name": "被改名", "description": ""},
+        headers=own_headers,
+    )
+    assert denied_update.status_code == 403
+    assert denied_update.json()["error"]["code"] == "TEAM_OWNER_REQUIRED"
+    denied_delete = client.delete(f"/api/teams/{owner_team['id']}", headers=own_headers)
+    assert denied_delete.status_code == 403
+    denied_credential = client.put(
+        f"/api/teams/{owner_team['id']}/credential",
+        json={"token": FakePingCodeClient.valid_token},
+        headers=own_headers,
+    )
+    assert denied_credential.status_code == 403
+    assert denied_credential.json()["error"]["code"] == "TEAM_OWNER_REQUIRED"
+
+    # Switching into someone else's team yields a read-only session.
+    switched = client.post(
+        "/api/session/team",
+        json={"team_id": owner_team["id"]},
+        headers=own_headers,
+    )
+    assert switched.status_code == 200, switched.text
+    assert switched.json()["can_manage"] is False
+    assert switched.json()["active_team"]["can_manage"] is False
+    read_headers = {"X-CSRF-Token": switched.json()["csrf_token"]}
+    assert client.get("/api/board").status_code == 200
+    assert client.put("/api/settings", json=settings, headers=read_headers).status_code == 403
 
 
 def test_scrum_master_creates_teams_with_isolated_team_data(client, monkeypatch):

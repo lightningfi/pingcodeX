@@ -337,6 +337,7 @@ export interface TeamSummary {
   synced_items: number;
   projects: TeamProjectRef[];
   created_by_name: string;
+  can_manage: boolean;
   created_at: number;
   updated_at: number;
 }

@@ -10116,6 +10116,14 @@ a.source-ticket-chip:hover {
   color: var(--danger);
 }
 
+.team-readonly-note {
+  margin-left: auto;
+  align-self: center;
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
 .board-delete-button:hover {
   background: var(--danger-soft);
   color: var(--danger-deep);

@@ -427,35 +427,47 @@ export function TeamsPage({
                         {busy ? <Loader2 size={14} className="spin" aria-hidden="true" /> : <ExternalLink size={14} aria-hidden="true" />}
                         {team.configured ? "进入团队" : "开始配置"}
                       </button>
-                      <button
-                        type="button"
-                        className="btn btn-secondary btn-small"
-                        onClick={() => void enterTeam(team, true)}
-                        disabled={busy}
-                        data-testid={`configure-team-${team.id}`}
-                      >
-                        <Settings2 size={14} aria-hidden="true" />
-                        配置数据源
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-quiet btn-small"
-                        onClick={() => openEdit(team)}
-                        data-testid={`edit-team-${team.id}`}
-                      >
-                        <Pencil size={14} aria-hidden="true" />
-                        编辑
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-quiet btn-small board-delete-button"
-                        onClick={() => void remove(team)}
-                        disabled={busy}
-                        data-testid={`delete-team-${team.id}`}
-                      >
-                        <Trash2 size={14} aria-hidden="true" />
-                        删除
-                      </button>
+                      {team.can_manage ? (
+                        <>
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-small"
+                            onClick={() => void enterTeam(team, true)}
+                            disabled={busy}
+                            data-testid={`configure-team-${team.id}`}
+                          >
+                            <Settings2 size={14} aria-hidden="true" />
+                            配置数据源
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-quiet btn-small"
+                            onClick={() => openEdit(team)}
+                            data-testid={`edit-team-${team.id}`}
+                          >
+                            <Pencil size={14} aria-hidden="true" />
+                            编辑
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-quiet btn-small board-delete-button"
+                            onClick={() => void remove(team)}
+                            disabled={busy}
+                            data-testid={`delete-team-${team.id}`}
+                          >
+                            <Trash2 size={14} aria-hidden="true" />
+                            删除
+                          </button>
+                        </>
+                      ) : (
+                        <span
+                          className="team-readonly-note"
+                          data-testid={`team-readonly-${team.id}`}
+                          title="只有创建该团队的 Scrum Master 可以配置或修改此团队"
+                        >
+                          仅创建者可修改
+                        </span>
+                      )}
                     </div>
                   </article>
                 );
