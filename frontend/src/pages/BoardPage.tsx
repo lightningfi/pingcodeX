@@ -40,6 +40,7 @@ import type {
   IssueCategory,
   PlanNode,
   SessionInfo,
+  SprintLoadPerson,
   TeamSummary,
   ViewKind,
 } from "../types";
@@ -217,6 +218,8 @@ export function BoardPage({
   const [board, setBoard] = useState<BoardResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [exporting, setExporting] = useState(false);
+  const [leaveDrafts, setLeaveDrafts] = useState<Record<string, string>>({});
+  const [savingLeave, setSavingLeave] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<ApiError | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
 
@@ -308,6 +311,50 @@ export function BoardPage({
   useEffect(() => {
     void fetchBoard(false);
   }, [fetchBoard, reloadNonce]);
+
+  useEffect(() => {
+    setLeaveDrafts({});
+  }, [view, board?.scope.period_id]);
+
+  const commitLeave = async (person: SprintLoadPerson, raw: string) => {
+    const clearDraft = () =>
+      setLeaveDrafts((prev) => {
+        const next = { ...prev };
+        delete next[person.id];
+        return next;
+      });
+    const boardPeriod = board?.scope.period_id;
+    if (!boardPeriod || view !== "sprint") {
+      clearDraft();
+      return;
+    }
+    const trimmed = raw.trim();
+    const value = Number(trimmed);
+    if (trimmed === "" || !Number.isFinite(value) || value < 0) {
+      clearDraft();
+      return;
+    }
+    const next = Math.round(value * 100) / 100;
+    if (Math.abs(next - (person.leave_hours ?? 0)) < 1e-9) {
+      clearDraft();
+      return;
+    }
+    setSavingLeave(person.id);
+    try {
+      await api.saveSprintLeave({
+        period_id: boardPeriod,
+        person_id: person.id,
+        person_name: person.name,
+        hours: next,
+      });
+      clearDraft();
+      await fetchBoard(true);
+    } catch (err) {
+      notify(errorMessage(err, "保存请假工时失败。"), "error");
+    } finally {
+      setSavingLeave(null);
+    }
+  };
 
   useEffect(() => {
     if (dataRevisionRef.current === dataRevision) return;
@@ -1035,86 +1082,129 @@ export function BoardPage({
         ) : null}
       </div>
 
-      {view === "sprint" && currentBoard.sprint_load ? (
-        <section className="sprint-load-panel card" data-testid="sprint-load-panel" aria-label="Sprint 成员负荷">
-          <div className="sprint-load-head">
-            <div>
-              <h2>成员负荷</h2>
-              <p>
-                只看本 Sprint 的叶子任务预估；按迭代起止日期自动计算{" "}
-                {currentBoard.sprint_load.workdays} 个工作日 ×{" "}
-                {currentBoard.sprint_load.standards.capacity_hours_per_day}h ={" "}
-                {formatHours(currentBoard.sprint_load.capacity_hours)}h / 人
-                {currentBoard.sprint_load.missing_estimate_task_count > 0
-                  ? `，另有 ${currentBoard.sprint_load.missing_estimate_task_count} 个任务缺预估未计入`
-                  : ""}
-                。
-              </p>
+      {(() => {
+        const load = view === "quarter" ? currentBoard?.quarter_load : currentBoard?.sprint_load;
+        if (!currentBoard || !load) return null;
+        const isSprint = view === "sprint";
+        return (
+          <section
+            className="sprint-load-panel card"
+            data-testid={isSprint ? "sprint-load-panel" : "quarter-load-panel"}
+            aria-label={isSprint ? "Sprint 成员工时汇总" : "季度成员工时汇总"}
+          >
+            <div className="sprint-load-head">
+              <div>
+                <h2>{isSprint ? "成员工时汇总 · 本 Sprint" : "成员工时汇总 · 本季度"}</h2>
+                <p>
+                  {isSprint ? "只看本 Sprint 的叶子任务预估；" : "只统计季度内（与季度相交）的叶子任务预估；"}
+                  按{isSprint ? "迭代" : "季度"}起止日期自动计算{" "}
+                  {load.workdays} 个工作日 ×{" "}
+                  {load.standards.capacity_hours_per_day}h ={" "}
+                  {formatHours(load.capacity_hours)}h / 人
+                  {isSprint ? "（个人请假工时从容量中扣除）" : "（个人请假工时按季度内各 Sprint 累计扣除）"}
+                  {load.missing_estimate_task_count > 0
+                    ? `，另有 ${load.missing_estimate_task_count} 个任务缺预估未计入`
+                    : ""}
+                  。
+                </p>
+              </div>
+              {!readOnly && isSprint ? (
+                <button type="button" className="btn btn-quiet btn-small" onClick={() => navigate("/settings")}>
+                  调整标准
+                </button>
+              ) : null}
             </div>
-            {!readOnly ? (
-              <button type="button" className="btn btn-quiet btn-small" onClick={() => navigate("/settings")}>
-                调整标准
-              </button>
-            ) : null}
-          </div>
-          {currentBoard.sprint_load.people.length > 0 ? (
-            <div className="sprint-load-list">
-              {currentBoard.sprint_load.people.map((person) => {
-                const statusLabel =
-                  person.status === "over"
-                    ? "超出容量"
-                    : person.status === "near"
-                      ? "接近满载"
-                      : person.status === "no_tasks"
-                        ? "暂无叶子任务"
-                        : "正常";
-                return (
-                  <article
-                    key={person.id}
-                    className={cn("sprint-load-card", `load-${person.status}`)}
-                    data-testid={`sprint-load-${person.id}`}
-                    data-load-status={person.status}
-                  >
-                    <div className="sprint-load-person">
-                      {person.id === "unassigned" ? (
-                        <span className="owner-quick-unassigned">
-                          <UserRoundX size={13} aria-hidden="true" />
+            {load.people.length > 0 ? (
+              <div className="sprint-load-list">
+                {load.people.map((person) => {
+                  const statusLabel =
+                    person.status === "over"
+                      ? "超出容量"
+                      : person.status === "near"
+                        ? "接近满载"
+                        : person.status === "no_tasks"
+                          ? "暂无叶子任务"
+                          : "正常";
+                  const editable = isSprint && !readOnly && person.id !== "unassigned";
+                  const draft = leaveDrafts[person.id];
+                  const leaveInputValue =
+                    draft !== undefined ? draft : String(person.leave_hours ?? 0);
+                  return (
+                    <article
+                      key={person.id}
+                      className={cn("sprint-load-card", `load-${person.status}`)}
+                      data-testid={`${isSprint ? "sprint" : "quarter"}-load-${person.id}`}
+                      data-load-status={person.status}
+                    >
+                      <div className="sprint-load-person">
+                        {person.id === "unassigned" ? (
+                          <span className="owner-quick-unassigned">
+                            <UserRoundX size={13} aria-hidden="true" />
+                          </span>
+                        ) : (
+                          <span className={`avatar avatar-xs ${avatarTone(person.id || person.name)}`}>
+                            {initials(person.name)}
+                          </span>
+                        )}
+                        <strong>{person.name}</strong>
+                        <span className={`load-status load-status-${person.status}`}>{statusLabel}</span>
+                      </div>
+                      <div className="sprint-load-bar" aria-hidden="true">
+                        <span
+                          className={`sprint-load-fill fill-${person.status}`}
+                          style={{ width: `${Math.min(100, Math.max(0, person.ratio_percent))}%` }}
+                        />
+                      </div>
+                      <div className="sprint-load-meta">
+                        <span className="load-hours">
+                          {formatHours(person.task_hours)}h / {formatHours(person.capacity_hours)}h
                         </span>
-                      ) : (
-                        <span className={`avatar avatar-xs ${avatarTone(person.id || person.name)}`}>
-                          {initials(person.name)}
+                        <span>{person.ratio_percent}%</span>
+                        <span>
+                          任务 {person.task_count}
+                          {isSprint ? ` · 故事 ${person.story_count}` : ""}
                         </span>
-                      )}
-                      <strong>{person.name}</strong>
-                      <span className={`load-status load-status-${person.status}`}>{statusLabel}</span>
-                    </div>
-                    <div className="sprint-load-bar" aria-hidden="true">
-                      <span
-                        className={`sprint-load-fill fill-${person.status}`}
-                        style={{ width: `${Math.min(100, Math.max(0, person.ratio_percent))}%` }}
-                      />
-                    </div>
-                    <div className="sprint-load-meta">
-                      <span className="load-hours">
-                        {formatHours(person.task_hours)}h / {formatHours(person.capacity_hours)}h
-                      </span>
-                      <span>{person.ratio_percent}%</span>
-                      <span>
-                        任务 {person.task_count} · 故事 {person.story_count}
-                      </span>
-                      {person.missing_estimate_tasks > 0 ? (
-                        <span className="load-missing">{person.missing_estimate_tasks} 个任务未估</span>
+                        {person.leave_hours > 0 ? (
+                          <span className="load-leave">请假 {formatHours(person.leave_hours)}h</span>
+                        ) : null}
+                        {person.missing_estimate_tasks > 0 ? (
+                          <span className="load-missing">{person.missing_estimate_tasks} 个任务未估</span>
+                        ) : null}
+                      </div>
+                      {editable ? (
+                        <label className="sprint-leave-field">
+                          <span>请假工时</span>
+                          <input
+                            type="number"
+                            min={0}
+                            step={0.5}
+                            inputMode="decimal"
+                            data-testid={`leave-input-${person.id}`}
+                            value={leaveInputValue}
+                            disabled={savingLeave === person.id}
+                            onChange={(event) =>
+                              setLeaveDrafts((prev) => ({ ...prev, [person.id]: event.target.value }))
+                            }
+                            onBlur={(event) => void commitLeave(person, event.target.value)}
+                            onKeyDown={(event) => {
+                              if (event.key === "Enter") (event.target as HTMLInputElement).blur();
+                            }}
+                          />
+                          <span>h</span>
+                        </label>
                       ) : null}
-                    </div>
-                  </article>
-                );
-              })}
-            </div>
-          ) : (
-            <div className="sprint-load-empty">这个 Sprint 还没有归属的成员任务。</div>
-          )}
-        </section>
-      ) : null}
+                    </article>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="sprint-load-empty">
+                {isSprint ? "这个 Sprint 还没有归属的成员任务。" : "这个季度还没有成员任务。"}
+              </div>
+            )}
+          </section>
+        );
+      })()}
 
       {hasAnyContent ? (
         <>

@@ -425,6 +425,7 @@ def build_board(
     workitem_relations: list[dict[str, Any]] | None = None,
     project_sprints: list[dict[str, Any]] | None = None,
     prefer_planned_quarter: bool = True,
+    member_leaves: dict[str, dict[str, float]] | None = None,
 ) -> dict[str, Any]:
     """Build the plan board for a quarter or a cross-project sprint window.
 
@@ -636,6 +637,7 @@ def build_board(
             "projects": [],
             "periods": periods_out,
             "sprint_load": None,
+            "quarter_load": None,
         }
 
     # -------------------------------------------------------------- indexing
@@ -1663,57 +1665,55 @@ def build_board(
         )
     project_rows.sort(key=lambda project: (project["role"] != "parent", project["name"]))
 
-    # --------------------------------------- sprint load vs configurable capacity
+    # ---------------------------------------- workload: per-person task hours
     # Capacity uses leaf tasks only (story estimates are summary rollups and
-    # would double count). Weekdays: Mon..N where N = configured working days.
-    sprint_load: dict[str, Any] | None = None
-    if view == "sprint" and start_day is not None and end_day is not None:
-        standards = {
-            "capacity_hours_per_day": AUTO_CAPACITY_HOURS_PER_DAY,
-            "capacity_workdays_per_week": AUTO_CAPACITY_WORKDAYS,
-            "capacity_source": "iteration",
-            "capacity_near_percent": cfg.capacity_near_percent,
-            "capacity_over_percent": cfg.capacity_over_percent,
-            "estimate_under_percent": cfg.estimate_under_percent,
-        }
-        workday_count = _workday_count(start_day, end_day)
-        capacity_hours = round(workday_count * AUTO_CAPACITY_HOURS_PER_DAY, 2)
-        member_loads: dict[str, dict[str, Any]] = {}
-        for item_id in sorted(check_ids):
-            item = by_id[item_id]
-            assignee = _assignee_of(item)
-            person_id = str(assignee["id"]) if assignee else "unassigned"
-            person_name = str(assignee["name"]) if assignee else "未分配"
-            entry = member_loads.get(person_id)
-            if entry is None:
-                entry = {
-                    "id": person_id,
-                    "name": person_name,
-                    "item_count": 0,
-                    "story_count": 0,
-                    "task_count": 0,
-                    "task_hours": 0.0,
-                    "missing_estimate_tasks": 0,
-                }
-                member_loads[person_id] = entry
-            entry["item_count"] += 1
-            role = role_of(item_id)
-            if role == "story":
-                entry["story_count"] += 1
-            elif role == "task":
-                entry["task_count"] += 1
-                estimate_state, estimate_hours, _ = hours_state[item_id]
-                if estimate_state == "ok" and estimate_hours is not None:
-                    entry["task_hours"] += estimate_hours
-                else:
-                    entry["missing_estimate_tasks"] += 1
+    # would double count). Weekdays: Mon..Fri. Per-person leave hours (edited
+    # in Sprint planning) are deducted from that person's capacity.
+    standards = {
+        "capacity_hours_per_day": AUTO_CAPACITY_HOURS_PER_DAY,
+        "capacity_workdays_per_week": AUTO_CAPACITY_WORKDAYS,
+        "capacity_source": "iteration",
+        "capacity_near_percent": cfg.capacity_near_percent,
+        "capacity_over_percent": cfg.capacity_over_percent,
+        "estimate_under_percent": cfg.estimate_under_percent,
+    }
+    near_ratio = cfg.capacity_near_percent / 100.0
+    over_ratio = cfg.capacity_over_percent / 100.0
+    all_leaves: dict[str, dict[str, float]] = member_leaves or {}
+
+    def entry_for(
+        person_id: str, person_name: str, entries: dict[str, dict[str, Any]]
+    ) -> dict[str, Any]:
+        entry = entries.get(person_id)
+        if entry is None:
+            entry = {
+                "id": person_id,
+                "name": person_name,
+                "item_count": 0,
+                "story_count": 0,
+                "task_count": 0,
+                "task_hours": 0.0,
+                "missing_estimate_tasks": 0,
+            }
+            entries[person_id] = entry
+        return entry
+
+    def build_people_load(
+        entries: dict[str, dict[str, Any]],
+        base_capacity: float,
+        leaves: dict[str, float],
+    ) -> list[dict[str, Any]]:
         people_load: list[dict[str, Any]] = []
-        near_ratio = cfg.capacity_near_percent / 100.0
-        over_ratio = cfg.capacity_over_percent / 100.0
-        for entry in member_loads.values():
+        for entry in entries.values():
             task_hours = round(float(entry["task_hours"]), 2)
-            ratio = (task_hours / capacity_hours) if capacity_hours > 0 else 0.0
-            if task_hours > 0 and ratio > over_ratio + 1e-9:
+            raw_leave = leaves.get(entry["id"], 0.0)
+            leave_hours = round(max(float(raw_leave or 0.0), 0.0), 2)
+            personal_capacity = round(max(base_capacity - leave_hours, 0.0), 2)
+            if personal_capacity > 0:
+                ratio = task_hours / personal_capacity
+            else:
+                ratio = 0.0 if task_hours <= 0 else 1.0
+            if task_hours > 0 and (personal_capacity <= 0 or ratio > over_ratio + 1e-9):
                 status = "over"
             elif task_hours > 0 and ratio >= near_ratio - 1e-9:
                 status = "near"
@@ -1730,14 +1730,43 @@ def build_board(
                     "task_count": entry["task_count"],
                     "task_hours": task_hours,
                     "missing_estimate_tasks": entry["missing_estimate_tasks"],
-                    "capacity_hours": capacity_hours,
+                    "leave_hours": leave_hours,
+                    "base_capacity_hours": round(base_capacity, 2),
+                    "capacity_hours": personal_capacity,
                     "ratio": round(ratio, 4),
                     "ratio_percent": round(ratio * 100, 1),
                     "status": status,
                 }
             )
         status_rank = {"over": 0, "near": 1, "ok": 2, "no_tasks": 3}
-        people_load.sort(key=lambda person: (status_rank[person["status"]], -person["task_hours"], person["name"]))
+        people_load.sort(
+            key=lambda person: (status_rank[person["status"]], -person["task_hours"], person["name"])
+        )
+        return people_load
+
+    sprint_load: dict[str, Any] | None = None
+    if view == "sprint" and start_day is not None and end_day is not None:
+        workday_count = _workday_count(start_day, end_day)
+        capacity_hours = round(workday_count * AUTO_CAPACITY_HOURS_PER_DAY, 2)
+        member_loads: dict[str, dict[str, Any]] = {}
+        for item_id in sorted(check_ids):
+            item = by_id[item_id]
+            assignee = _assignee_of(item)
+            person_id = str(assignee["id"]) if assignee else "unassigned"
+            person_name = str(assignee["name"]) if assignee else "未分配"
+            entry = entry_for(person_id, person_name, member_loads)
+            entry["item_count"] += 1
+            role = role_of(item_id)
+            if role == "story":
+                entry["story_count"] += 1
+            elif role == "task":
+                entry["task_count"] += 1
+                estimate_state, estimate_hours, _ = hours_state[item_id]
+                if estimate_state == "ok" and estimate_hours is not None:
+                    entry["task_hours"] += estimate_hours
+                else:
+                    entry["missing_estimate_tasks"] += 1
+        sprint_leaves = all_leaves.get(str(scope.get("period_id") or ""), {})
         sprint_load = {
             "standards": standards,
             "workdays": workday_count,
@@ -1754,7 +1783,67 @@ def build_board(
                 for item_id in check_ids
                 if role_of(item_id) == "task" and hours_state[item_id][0] != "ok"
             ),
-            "people": people_load,
+            "people": build_people_load(member_loads, capacity_hours, sprint_leaves),
+        }
+
+    quarter_load: dict[str, Any] | None = None
+    if view == "quarter" and start_day is not None and end_day is not None:
+        workday_count = _workday_count(start_day, end_day)
+        capacity_hours = round(workday_count * AUTO_CAPACITY_HOURS_PER_DAY, 2)
+        quarter_leaves: dict[str, float] = {}
+        for sprint_cycle in periods.get("sprints", []):
+            if not isinstance(sprint_cycle, dict) or not sprint_cycle.get("id"):
+                continue
+            try:
+                s_start = date.fromisoformat(str(sprint_cycle.get("start")))
+                s_end = date.fromisoformat(str(sprint_cycle.get("end")))
+            except (TypeError, ValueError):
+                continue
+            if s_end < start_day or s_start > end_day:
+                continue
+            for person_key, leave_value in (all_leaves.get(str(sprint_cycle["id"]), {}) or {}).items():
+                quarter_leaves[str(person_key)] = quarter_leaves.get(
+                    str(person_key), 0.0
+                ) + float(leave_value or 0.0)
+        member_loads = {}
+        quarter_task_ids: list[str] = []
+        for item_id in sorted(included_ids):
+            if role_of(item_id) != "task" or not own_in_cycle(item_id):
+                continue
+            quarter_task_ids.append(item_id)
+            item = by_id[item_id]
+            assignee = _assignee_of(item)
+            person_id = str(assignee["id"]) if assignee else "unassigned"
+            person_name = str(assignee["name"]) if assignee else "未分配"
+            entry = entry_for(person_id, person_name, member_loads)
+            entry["item_count"] += 1
+            entry["task_count"] += 1
+            estimate_state, estimate_hours, _ = hours_state[item_id]
+            if estimate_state == "ok" and estimate_hours is not None:
+                entry["task_hours"] += estimate_hours
+            else:
+                entry["missing_estimate_tasks"] += 1
+        for person_key in quarter_leaves:
+            if person_key and person_key not in member_loads:
+                known = next((person for person in people if person["id"] == person_key), None)
+                entry_for(
+                    person_key,
+                    str(known["name"]) if known else person_key,
+                    member_loads,
+                )
+        quarter_load = {
+            "standards": standards,
+            "workdays": workday_count,
+            "capacity_hours": capacity_hours,
+            "item_count": len(quarter_task_ids),
+            "task_count": len(quarter_task_ids),
+            "estimated_task_count": sum(
+                1 for item_id in quarter_task_ids if hours_state[item_id][0] == "ok"
+            ),
+            "missing_estimate_task_count": sum(
+                1 for item_id in quarter_task_ids if hours_state[item_id][0] != "ok"
+            ),
+            "people": build_people_load(member_loads, capacity_hours, quarter_leaves),
         }
 
     return {
@@ -1773,6 +1862,7 @@ def build_board(
         "projects": project_rows,
         "periods": periods_out,
         "sprint_load": sprint_load,
+        "quarter_load": quarter_load,
     }
 
 

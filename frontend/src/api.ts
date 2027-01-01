@@ -175,6 +175,19 @@ export const api = {
     if (periodId) params.set("period", periodId);
     return request<BoardResponse>(`/board?${params.toString()}`);
   },
+  saveSprintLeave: (payload: {
+    period_id: string;
+    person_id: string;
+    person_name: string;
+    hours: number;
+  }) =>
+    request<{
+      ok: boolean;
+      leave: { period_id: string; person_id: string; person_name: string; hours: number };
+    }>("/sprint/leaves", {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
   exportCsv: (view: ViewKind, periodId?: string | null) => {
     const params = new URLSearchParams({ view });
     if (periodId) params.set("period", periodId);

@@ -214,6 +214,98 @@ def test_demo_session_cookie_and_board(fixed_demo, client):
     assert period_board["summary"]["total_items"] == 50
 
 
+def test_sprint_leave_hours_deduct_personal_capacity_and_roll_up_to_quarter(fixed_demo, client):
+    headers = fixed_demo["headers"]
+    quarter_before = client.get("/api/board?view=quarter&period=2026-Q4").json()
+    q_load = quarter_before["quarter_load"]
+    assert q_load is not None
+    assert q_load["capacity_hours"] == round(q_load["workdays"] * 8.0, 2)
+    assert q_load["workdays"] > 50
+    assert all(person["leave_hours"] == 0 for person in q_load["people"])
+
+    sprint = client.get("/api/board?view=sprint").json()
+    period_id = sprint["scope"]["period_id"]
+    load = sprint["sprint_load"]
+    target = next(
+        person
+        for person in load["people"]
+        if person["id"] != "unassigned" and person["task_hours"] > 0
+    )
+    base_capacity = target["base_capacity_hours"]
+    assert base_capacity == load["capacity_hours"]
+    assert target["capacity_hours"] == base_capacity
+
+    updated = client.put(
+        "/api/sprint/leaves",
+        json={
+            "period_id": period_id,
+            "person_id": target["id"],
+            "person_name": target["name"],
+            "hours": 8,
+        },
+        headers=headers,
+    )
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["leave"]["hours"] == 8.0
+
+    sprint_after = client.get("/api/board?view=sprint").json()["sprint_load"]
+    after = {person["id"]: person for person in sprint_after["people"]}[target["id"]]
+    assert after["leave_hours"] == 8.0
+    assert after["capacity_hours"] == round(base_capacity - 8.0, 2)
+    assert after["ratio_percent"] == round(
+        after["task_hours"] / after["capacity_hours"] * 100, 1
+    )
+
+    quarter_after = client.get("/api/board?view=quarter&period=2026-Q4").json()["quarter_load"]
+    q_person = {person["id"]: person for person in quarter_after["people"]}[target["id"]]
+    assert q_person["leave_hours"] == 8.0
+    assert q_person["capacity_hours"] == round(quarter_after["capacity_hours"] - 8.0, 2)
+
+    restored = client.put(
+        "/api/sprint/leaves",
+        json={
+            "period_id": period_id,
+            "person_id": target["id"],
+            "person_name": target["name"],
+            "hours": 0,
+        },
+        headers=headers,
+    )
+    assert restored.status_code == 200
+    restored_load = client.get("/api/board?view=sprint").json()["sprint_load"]
+    restored_person = {person["id"]: person for person in restored_load["people"]}[target["id"]]
+    assert restored_person["leave_hours"] == 0.0
+    assert restored_person["capacity_hours"] == base_capacity
+
+    bad_period = client.put(
+        "/api/sprint/leaves",
+        json={"period_id": "2026-Q4", "person_id": target["id"], "person_name": "", "hours": 1},
+        headers=headers,
+    )
+    assert bad_period.status_code == 422
+    assert bad_period.json()["error"]["code"] == "INVALID_PERIOD"
+    bad_target = client.put(
+        "/api/sprint/leaves",
+        json={"period_id": period_id, "person_id": "unassigned", "person_name": "未分配", "hours": 1},
+        headers=headers,
+    )
+    assert bad_target.status_code == 422
+    assert bad_target.json()["error"]["code"] == "INVALID_LEAVE_TARGET"
+    negative = client.put(
+        "/api/sprint/leaves",
+        json={"period_id": period_id, "person_id": target["id"], "person_name": "", "hours": -1},
+        headers=headers,
+    )
+    assert negative.status_code == 422
+
+    assert client.delete("/api/session", headers=headers).status_code == 200
+    anonymous = client.put(
+        "/api/sprint/leaves",
+        json={"period_id": period_id, "person_id": target["id"], "person_name": "", "hours": 1},
+    )
+    assert anonymous.status_code == 401
+
+
 def test_planning_standards_roundtrip_and_validation(fixed_demo, client):
     headers = fixed_demo["headers"]
     catalog = client.get("/api/catalog")
@@ -839,6 +931,18 @@ def test_each_scrum_master_owns_only_the_team_they_created(client, monkeypatch):
     read_headers = {"X-CSRF-Token": switched.json()["csrf_token"]}
     assert client.get("/api/board").status_code == 200
     assert client.put("/api/settings", json=settings, headers=read_headers).status_code == 403
+    denied_leave = client.put(
+        "/api/sprint/leaves",
+        json={
+            "period_id": "sprint:2026-12-17:2026-12-30",
+            "person_id": "pc-user-2",
+            "person_name": "第二位 Scrum Master",
+            "hours": 4,
+        },
+        headers=read_headers,
+    )
+    assert denied_leave.status_code == 403
+    assert denied_leave.json()["error"]["code"] == "TEAM_OWNER_REQUIRED"
 
 
 def test_scrum_master_creates_teams_with_isolated_team_data(client, monkeypatch):

@@ -6861,6 +6861,36 @@ a.source-ticket-chip:hover {
   font-weight: 600;
 }
 
+.sprint-load-meta .load-leave {
+  color: var(--warn-deep);
+  font-weight: 600;
+}
+
+.sprint-leave-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 4px;
+  font-size: 10px;
+  color: var(--muted);
+}
+
+.sprint-leave-field input {
+  width: 58px;
+  padding: 2px 5px;
+  font-size: 10px;
+  font-family: var(--font-mono);
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+}
+
+.sprint-leave-field input:focus {
+  outline: 2px solid var(--warn-soft);
+  border-color: var(--warn);
+}
+
 .sprint-load-empty {
   color: var(--muted);
   font-size: 11px;

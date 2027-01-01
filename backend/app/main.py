@@ -11,7 +11,7 @@ import re
 import time
 import uuid
 from collections import defaultdict
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
@@ -30,6 +30,7 @@ from .errors import AppError, UpstreamError
 from .models import (
     LinkCreate,
     SessionCreate,
+    SprintLeaveUpdate,
     TeamCreate,
     TeamCredentialUpdate,
     TeamSwitch,
@@ -1523,6 +1524,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 workitem_relations=workitem_relations,
                 project_sprints=project_sprints,
                 prefer_planned_quarter=not bool(session.get("demo")),
+                member_leaves=db.list_member_leaves(session["workspace_key"]),
                 **ship_kwargs,
             )
         except ValidationError as exc:
@@ -1582,6 +1584,48 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "白板已被其他用户更新。为避免覆盖对方修改，请先重新加载最新版本。",
             )
         return {"board": board}
+
+    # ------------------------------------------------------------ sprint leaves
+    SPRINT_PERIOD_RE = re.compile(r"^sprint:\d{4}-\d{2}-\d{2}:\d{4}-\d{2}-\d{2}$")
+
+    @app.put("/api/sprint/leaves")
+    def put_sprint_leave(
+        body: SprintLeaveUpdate,
+        session: dict[str, Any] = Depends(workspace_owner_session),
+    ) -> dict[str, Any]:
+        """Record one team member's leave hours for a Sprint planning window."""
+
+        if not SPRINT_PERIOD_RE.fullmatch(body.period_id):
+            raise AppError(422, "INVALID_PERIOD", "迭代周期格式不匹配。")
+        parts = body.period_id.split(":")
+        try:
+            start = date.fromisoformat(parts[1])
+            end = date.fromisoformat(parts[2])
+        except (IndexError, ValueError) as exc:
+            raise AppError(422, "INVALID_PERIOD", "迭代日期无效。") from exc
+        if end < start:
+            raise AppError(422, "INVALID_PERIOD", "迭代结束日早于开始日。")
+        if body.person_id == "unassigned":
+            raise AppError(422, "INVALID_LEAVE_TARGET", "未分配项不能设置请假工时。")
+        user = session.get("user") if isinstance(session.get("user"), dict) else {}
+        hours = db.set_member_leave(
+            session["workspace_key"],
+            body.period_id,
+            body.person_id,
+            body.person_name,
+            float(body.hours),
+            str(user.get("id") or ""),
+            str(user.get("name") or ""),
+        )
+        return {
+            "ok": True,
+            "leave": {
+                "period_id": body.period_id,
+                "person_id": body.person_id,
+                "person_name": body.person_name,
+                "hours": hours,
+            },
+        }
 
     # ----------------------------------------------------------------------- links
     def link_rows(

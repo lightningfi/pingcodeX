@@ -157,4 +157,15 @@ class WhiteboardSave(BaseModel):
         return value.strip()
 
 
+class SprintLeaveUpdate(BaseModel):
+    """Per-person leave hours for one Sprint planning window."""
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    period_id: str = Field(min_length=1, max_length=64)
+    person_id: str = Field(min_length=1, max_length=128)
+    person_name: str = Field(default="", max_length=200)
+    hours: float = Field(ge=0, le=2000)
+
+
 BoardView = Literal["quarter", "sprint"]

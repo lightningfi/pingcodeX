@@ -189,6 +189,17 @@ class Database:
                     updated_by_id TEXT NOT NULL DEFAULT '',
                     updated_by_name TEXT NOT NULL DEFAULT ''
                 );
+                CREATE TABLE IF NOT EXISTS member_leaves (
+                    workspace_key TEXT NOT NULL,
+                    period_id TEXT NOT NULL,
+                    person_id TEXT NOT NULL,
+                    person_name TEXT NOT NULL DEFAULT '',
+                    hours REAL NOT NULL DEFAULT 0,
+                    updated_at REAL NOT NULL,
+                    updated_by_id TEXT NOT NULL DEFAULT '',
+                    updated_by_name TEXT NOT NULL DEFAULT '',
+                    PRIMARY KEY (workspace_key, period_id, person_id)
+                );
                 """
             )
             # Migration: teams gained an immutable owner (creator) distinct from
@@ -1260,6 +1271,58 @@ class Database:
             ).fetchone()
         return self._whiteboard_public(saved)
 
+    # ------------------------------------------------------------- member leaves
+    def list_member_leaves(self, workspace_key: str) -> dict[str, dict[str, float]]:
+        """Per-sprint leave hours: ``{period_id: {person_id: hours}}``."""
+
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT period_id, person_id, hours FROM member_leaves WHERE workspace_key = ?",
+                (workspace_key,),
+            ).fetchall()
+        leaves: dict[str, dict[str, float]] = {}
+        for row in rows:
+            period_key = str(row["period_id"])
+            leaves.setdefault(period_key, {})[str(row["person_id"])] = float(row["hours"])
+        return leaves
+
+    def set_member_leave(
+        self,
+        workspace_key: str,
+        period_id: str,
+        person_id: str,
+        person_name: str,
+        hours: float,
+        updated_by_id: str = "",
+        updated_by_name: str = "",
+        now: float | None = None,
+    ) -> float:
+        """Upsert one person's leave hours for one sprint window."""
+
+        now = now if now is not None else time.time()
+        self.ensure_workspace(workspace_key, now)
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "INSERT INTO member_leaves("
+                "workspace_key, period_id, person_id, person_name, hours, updated_at, "
+                "updated_by_id, updated_by_name) VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(workspace_key, period_id, person_id) DO UPDATE SET "
+                "person_name = excluded.person_name, hours = excluded.hours, "
+                "updated_at = excluded.updated_at, updated_by_id = excluded.updated_by_id, "
+                "updated_by_name = excluded.updated_by_name",
+                (
+                    workspace_key,
+                    period_id,
+                    person_id,
+                    person_name,
+                    float(hours),
+                    now,
+                    updated_by_id,
+                    updated_by_name,
+                ),
+            )
+        return float(hours)
+
     # ------------------------------------------------------------------ demo reset
     def reset_workspace(self, workspace_key: str) -> None:
         with self._lock, self._connect() as conn:
@@ -1275,5 +1338,6 @@ class Database:
                 "workitem_relations",
                 "sprints",
                 "whiteboards",
+                "member_leaves",
             ):
                 conn.execute(f"DELETE FROM {table} WHERE workspace_key = ?", (workspace_key,))

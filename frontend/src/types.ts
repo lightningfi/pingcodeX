@@ -214,6 +214,8 @@ export interface SprintLoadPerson {
   task_count: number;
   task_hours: number;
   missing_estimate_tasks: number;
+  leave_hours: number;
+  base_capacity_hours: number;
   capacity_hours: number;
   ratio: number;
   ratio_percent: number;
@@ -258,6 +260,7 @@ export interface BoardResponse {
   projects: ProjectFacet[];
   periods: Periods;
   sprint_load?: SprintLoadSummary | null;
+  quarter_load?: SprintLoadSummary | null;
 }
 
 export interface SharedWorkspaceInfo {
