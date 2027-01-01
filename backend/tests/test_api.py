@@ -1593,3 +1593,14 @@ def test_refresh_job_endpoints_report_progress_and_finish(fixed_demo, client):
             break
         time.sleep(0.01)
     assert client.get("/api/sync/status").json()["last"]["id"] == second["id"]
+
+
+def test_session_exposes_lan_addresses_for_share_links(client):
+    anonymous = client.get("/api/session")
+    assert anonymous.status_code == 200
+    assert isinstance(anonymous.json().get("lan_addresses"), list)
+    demo = client.post("/api/session/demo")
+    assert demo.status_code == 200
+    addresses = demo.json().get("lan_addresses")
+    assert isinstance(addresses, list)
+    assert all(isinstance(item, str) and not item.startswith("127.") for item in addresses)

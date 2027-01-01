@@ -50,14 +50,14 @@ powershell -ExecutionPolicy Bypass -File scripts\one-click.ps1
 1. 查找 64 位 Python 3.11（PATH、`py -3.11`、常见安装目录与注册表）。
 2. 找不到时，下载 python.org 官方 Python 3.11.9 安装包，校验固定 SHA256 后为当前用户静默安装到默认用户目录；不修改 PATH，不需要管理员权限。安装包地址为 `https://www.python.org/ftp/python/3.11.9/python-3.11.9-amd64.exe`。
 3. 创建或修复 `backend\.venv`，使用 `vendor\wheels-win` 与 `backend\requirements.lock` 离线安装 22 个运行时依赖，并执行 `pip check` 和导入检查。依赖健康时后续启动自动复用，不重复安装。
-4. 启动服务并等待 `/api/health` 返回 200 后打开默认浏览器。默认仅监听 `127.0.0.1:18080`；默认端口被占用且未显式传入 `-Port` 时，自动尝试后续空闲端口。
+4. 启动服务并等待 `/api/health` 返回 200 后打开默认浏览器。默认监听 `0.0.0.0:18080`：启动时打印本机地址与全部局域网 IPv4 地址（`http://<局域网IP>:18080/`），同一局域网的多名成员可直接访问；成员链接在通过 localhost 打开时会自动改用局域网 IP。默认端口被占用且未显式传入 `-Port` 时，自动尝试后续空闲端口。
 
 除“本机完全没有 Python 3.11 时的首次官方安装包下载”外，启动流程不访问公网。常用参数：
 
 | 参数 | 用途 |
 | --- | --- |
 | `-Port 18081` | 指定端口；端口被占用时直接报错并提示占用进程 |
-| `-BindHost 0.0.0.0` | 监听所有网卡；默认 `127.0.0.1`，仅本机可访问 |
+| `-BindHost 127.0.0.1` | 只监听本机；默认 `0.0.0.0`（局域网可访问）。局域网访问被防火墙拦截时，脚本会打印放行命令：`New-NetFirewallRule -DisplayName 'Traceboard 18080' -Direction Inbound -Protocol TCP -LocalPort 18080 -Action Allow` |
 | `-Python "C:\Python311\python.exe"` | 指定要使用的 Python 3.11 解释器 |
 | `-Offline` | 禁止任何下载；要求本机已安装 Python 3.11 且离线 wheel 完整 |
 | `-NoAutoInstallPython` | 缺少 Python 时只报错，不自动下载 |

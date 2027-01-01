@@ -32,6 +32,25 @@ if (-not $env:APP_SECRET_KEY) {
     Write-Host "WARNING: APP_SECRET_KEY is not set; an auto-generated key will be stored in the data directory."
 }
 
+if ($BindHost -in @("0.0.0.0", "::", "[::]", "*")) {
+    $lanIps = @()
+    try {
+        $lanIps = [System.Net.Dns]::GetHostAddresses([System.Net.Dns]::GetHostName()) |
+            Where-Object {
+                $_.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork -and
+                $_.IPAddressToString -notlike "127.*" -and
+                $_.IPAddressToString -notlike "169.254.*"
+            } |
+            ForEach-Object { $_.IPAddressToString } |
+            Select-Object -Unique
+    } catch {
+    }
+    Write-Host "Local:  http://127.0.0.1:$Port/"
+    foreach ($ip in $lanIps) {
+        Write-Host "LAN:    http://${ip}:$Port/"
+    }
+}
+
 Push-Location (Join-Path $root "backend")
 try {
     & $pythonExe -m uvicorn app.main:app --host $BindHost --port $Port --workers 1

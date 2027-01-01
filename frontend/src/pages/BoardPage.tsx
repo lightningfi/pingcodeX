@@ -55,6 +55,7 @@ import {
   initials,
   isPeriodActive,
   nextQuarterIdFromDay,
+  shareOrigin,
   shortCycleDate,
 } from "../utils";
 
@@ -863,7 +864,7 @@ export function BoardPage({
       ? `/board/${encodeURIComponent(directProjectSlug)}`
       : null;
   const directDisplayPath = activeTeam ? `/board/${activeTeam.name}` : directPath;
-  const directLink = directPath ? `${window.location.origin}${directPath}` : null;
+  const directLink = directPath ? `${shareOrigin(session.lan_addresses)}${directPath}` : null;
   const activeCycle = currentBoard.periods.sprints.find((cycle) => cycle.id === scope.period_id);
   const isCurrentPeriod = isPeriodActive(view, scope.period_id, currentBoard.periods);
   const teamPeriods = currentBoard.team_periods ?? null;

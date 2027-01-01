@@ -21,5 +21,17 @@ if [[ -z "${APP_SECRET_KEY:-}" ]]; then
   echo "WARNING: APP_SECRET_KEY is not set; an auto-generated key will be stored in the data directory." >&2
 fi
 
+if [[ "$HOST" == "0.0.0.0" || "$HOST" == "::" ]]; then
+  echo "Local:  http://127.0.0.1:${PORT}/"
+  if command -v hostname >/dev/null 2>&1; then
+    for ip in $(hostname -I 2>/dev/null || true); do
+      case "$ip" in
+        127.*|169.254.*|*:*) ;;
+        *) echo "LAN:    http://${ip}:${PORT}/" ;;
+      esac
+    done
+  fi
+fi
+
 cd "$ROOT/backend"
 exec "$PY" -m uvicorn app.main:app --host "$HOST" --port "$PORT" --workers 1

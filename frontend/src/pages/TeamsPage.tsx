@@ -21,6 +21,7 @@ import type {
   TeamPayload,
   TeamSummary,
 } from "../types";
+import { shareOrigin } from "../utils";
 
 interface TeamsPageProps {
   session: AuthSession;
@@ -195,7 +196,7 @@ export function TeamsPage({
   };
 
   const copyLink = async (teamName: string) => {
-    const url = `${window.location.origin}${boardPath(teamName)}`;
+    const url = `${shareOrigin(session.lan_addresses)}${boardPath(teamName)}`;
     try {
       await navigator.clipboard.writeText(url);
       notify(`已复制团队「${teamName}」的成员直达链接`, "success");

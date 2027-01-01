@@ -12,7 +12,8 @@ Preferred port. Defaults to 18080. If the port was not explicitly supplied and
 is busy, the next free port up to 18080 + 20 is used automatically.
 
 .PARAMETER BindHost
-Interface to listen on. Defaults to 127.0.0.1 (local machine only).
+Interface to listen on. Defaults to 0.0.0.0 (reachable on the LAN). Pass
+127.0.0.1 to restrict access to this machine only.
 
 .PARAMETER Python
 Optional path to python.exe (or a command name) to use instead of auto-discovery.
@@ -29,7 +30,7 @@ Fail instead of downloading Python 3.11 when it is missing.
 [CmdletBinding()]
 param(
     [int]$Port = 18080,
-    [string]$BindHost = "127.0.0.1",
+    [string]$BindHost = "0.0.0.0",
     [string]$Python = "",
     [switch]$NoBrowser,
     [switch]$Offline,
@@ -120,6 +121,31 @@ try {
 
     Write-Host ""
     Write-Host "[Traceboard] 服务地址：$pageUrl" -ForegroundColor Cyan
+    $lanUrls = @()
+    if ($BindHost -in @("0.0.0.0", "::", "[::]", "*")) {
+        $lanIps = @()
+        try {
+            $lanIps = [System.Net.Dns]::GetHostAddresses([System.Net.Dns]::GetHostName()) |
+                Where-Object {
+                    $_.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork -and
+                    $_.IPAddressToString -notlike "127.*" -and
+                    $_.IPAddressToString -notlike "169.254.*"
+                } |
+                ForEach-Object { $_.IPAddressToString }
+        } catch {
+        }
+        foreach ($ip in ($lanIps | Select-Object -Unique)) {
+            $lanUrls += "http://${ip}:$Port/"
+        }
+    }
+    foreach ($url in $lanUrls) {
+        Write-Host "[Traceboard] 局域网访问：$url" -ForegroundColor Cyan
+    }
+    if ($lanUrls.Count -gt 0) {
+        Write-Host "[Traceboard] 同一局域网的成员可用局域网地址访问；复制成员链接会自动使用局域网 IP。"
+        Write-Host "[Traceboard] 若其他机器打不开，请在管理员 PowerShell 中放行端口："
+        Write-Host "            New-NetFirewallRule -DisplayName 'Traceboard $Port' -Direction Inbound -Protocol TCP -LocalPort $Port -Action Allow"
+    }
     Write-Host "[Traceboard] 关闭本窗口或按 Ctrl+C 可停止服务。"
 
     if (-not $NoBrowser) {

@@ -219,3 +219,17 @@ export function nextQuarterIdFromDay(day: string | null | undefined): string | n
   const quarter = Math.floor((Number(match[2]) - 1) / 3) + 1;
   return quarter === 4 ? `${year + 1}-Q1` : `${year}-Q${quarter + 1}`;
 }
+
+export function shareOrigin(lanAddresses?: string[] | null): string {
+  const { protocol, hostname, port } = window.location;
+  const isLoopback =
+    hostname === "localhost" ||
+    hostname === "127.0.0.1" ||
+    hostname === "::1" ||
+    hostname === "[::1]";
+  if (!isLoopback) return window.location.origin;
+  const lan = (lanAddresses || []).find((item) => Boolean(item) && !String(item).startsWith("127."));
+  if (!lan) return window.location.origin;
+  const suffix = port ? `:${port}` : "";
+  return `${protocol}//${lan}${suffix}`;
+}

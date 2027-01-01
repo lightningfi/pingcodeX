@@ -8,6 +8,7 @@ import io
 import json
 import logging
 import re
+import socket
 import time
 import uuid
 from collections import defaultdict
@@ -245,6 +246,35 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         except AppError:
             return settings.pingcode_base_url
 
+    def lan_addresses() -> list[str]:
+        """Best-effort list of this host's LAN IPv4 addresses (for share links)."""
+
+        found: list[str] = []
+
+        def add(value: Any) -> None:
+            text = str(value or "").strip()
+            if text and not text.startswith(("127.", "0.0.0.0", "169.254.", "::")) and text not in found:
+                found.append(text)
+
+        try:
+            for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+                add(info[4][0])
+        except OSError:
+            pass
+        for target in ("10.255.255.255", "192.168.1.1", "8.8.8.8"):
+            try:
+                probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                try:
+                    probe.connect((target, 9))
+                    add(probe.getsockname()[0])
+                finally:
+                    probe.close()
+                if found:
+                    break
+            except OSError:
+                continue
+        return found
+
     def shared_workspace_info() -> dict[str, Any]:
         shared = db.get_shared_workspace()
         if not shared:
@@ -455,6 +485,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "authenticated": False,
             "allow_demo": settings.allow_demo,
             "default_base_url": default_base_url(),
+            "lan_addresses": lan_addresses(),
             "shared": shared_workspace_info(),
         }
 
@@ -468,6 +499,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "workspace": db.workspace_meta(payload["workspace_key"]),
             "allow_demo": settings.allow_demo,
             "timezone": settings.plan_timezone,
+            "lan_addresses": lan_addresses(),
             "shared": shared_workspace_info(),
             "can_manage": can_manage_workspace(payload),
             "active_team": active_team_public(payload),

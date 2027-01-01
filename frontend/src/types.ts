@@ -292,6 +292,7 @@ export interface PermissionCheck {
 export interface SessionBase {
   allow_demo: boolean;
   shared: SharedWorkspaceInfo;
+  lan_addresses?: string[];
 }
 
 export interface AnonymousSession extends SessionBase {
