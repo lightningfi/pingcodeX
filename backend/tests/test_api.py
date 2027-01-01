@@ -1735,3 +1735,129 @@ def test_anonymous_team_viewer_can_read_and_edit_team_whiteboard(
     assert edited.status_code == 200, edited.text
     assert edited.json()["board"]["version"] == 2
     assert edited.json()["board"]["scene"]["elements"][0]["id"] == "member-card"
+
+
+def test_whiteboard_boards_by_quarter_and_personal_boards(client, monkeypatch):
+    class OtherUserPingCodeClient(FakePingCodeClient):
+        async def myself(self):
+            return {
+                "id": "pc-user-2",
+                "name": "另一位成员",
+                "email": "other@corp.local",
+                "timezone": "Asia/Shanghai",
+            }
+
+    def scene(marker: str) -> dict:
+        return {
+            "type": "excalidraw",
+            "version": 2,
+            "elements": [
+                {"id": marker, "type": "rectangle", "x": 0, "y": 0, "width": 100, "height": 50}
+            ],
+            "appState": {},
+            "files": {},
+        }
+
+    monkeypatch.setattr(main_module, "PingCodeClient", FakePingCodeClient)
+    base_url = "https://pingcode.corp.test"
+    setup = client.post(
+        "/api/setup/connect",
+        json={"token": FakePingCodeClient.valid_token, "base_url": base_url},
+    )
+    assert setup.status_code == 200, setup.text
+    headers = {"X-CSRF-Token": setup.json()["csrf_token"]}
+    team_id = setup.json()["active_team"]["id"]
+
+    # No board yet; the default quarter follows the board default rule (2027-Q1).
+    listing = client.get("/api/whiteboards").json()
+    assert listing["current_quarter"] == "2027-Q1"
+    assert client.get("/api/whiteboard").json() == {"board": None}
+
+    q4 = client.put(
+        "/api/whiteboard",
+        json={"title": "Q4 白板", "scene": scene("q4-card"), "base_version": 0, "quarter": "2026-Q4"},
+        headers=headers,
+    )
+    assert q4.status_code == 200, q4.text
+    assert q4.json()["board"]["quarter"] == "2026-Q4"
+    q1 = client.put(
+        "/api/whiteboard",
+        json={"title": "Q1 白板", "scene": scene("q1-card"), "base_version": 0, "quarter": "2027-Q1"},
+        headers=headers,
+    )
+    assert q1.status_code == 200, q1.text
+    assert q1.json()["board"]["version"] == 1
+    assert client.get("/api/whiteboard").json()["board"]["title"] == "Q1 白板"
+    assert client.get("/api/whiteboard?quarter=2026-Q4").json()["board"]["title"] == "Q4 白板"
+    q1_updated = client.put(
+        "/api/whiteboard",
+        json={"title": "Q1 白板", "scene": scene("q1-card-2"), "base_version": 1, "quarter": "2027-Q1"},
+        headers=headers,
+    )
+    assert q1_updated.status_code == 200 and q1_updated.json()["board"]["version"] == 2
+    listing = client.get("/api/whiteboards").json()
+    assert {board["quarter"] for board in listing["team_boards"]} == {"2026-Q4", "2027-Q1"}
+    assert listing["my_boards"] == []
+
+    # Pinning the team current quarter changes the default board.
+    assert (
+        client.put(
+            "/api/team/periods",
+            json={"kind": "quarter", "period_id": "2026-Q4"},
+            headers=headers,
+        ).status_code
+        == 200
+    )
+    assert client.get("/api/whiteboards").json()["current_quarter"] == "2026-Q4"
+    assert client.get("/api/whiteboard").json()["board"]["title"] == "Q4 白板"
+
+    # Personal boards: create / save (CAS) / rename / share.
+    created = client.post("/api/whiteboards", json={"title": "我的草稿"}, headers=headers)
+    assert created.status_code == 200, created.text
+    mine = created.json()["board"]
+    assert mine["kind"] == "personal" and mine["is_owner"] is True and mine["shared"] is False
+    doc_id = mine["id"]
+    saved = client.put(
+        f"/api/whiteboards/{doc_id}",
+        json={"title": "我的草稿 2", "scene": scene("p-1"), "base_version": 1},
+        headers=headers,
+    )
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["board"]["version"] == 2
+    assert saved.json()["board"]["title"] == "我的草稿 2"
+    stale = client.put(
+        f"/api/whiteboards/{doc_id}",
+        json={"title": "x", "scene": scene("p-2"), "base_version": 1},
+        headers=headers,
+    )
+    assert stale.status_code == 409
+    assert client.get("/api/whiteboards").json()["my_boards"][0]["id"] == doc_id
+    renamed = client.patch(
+        f"/api/whiteboards/{doc_id}",
+        json={"title": "重命名白板", "shared": True},
+        headers=headers,
+    )
+    assert renamed.status_code == 200, renamed.text
+    assert renamed.json()["board"]["title"] == "重命名白板"
+    assert renamed.json()["board"]["shared"] is True
+
+    # Another logged-in user sees it under shared boards but cannot patch/delete it.
+    assert client.delete("/api/session", headers=headers).status_code == 200
+    monkeypatch.setattr(main_module, "PingCodeClient", OtherUserPingCodeClient)
+    login = client.post(
+        "/api/session",
+        json={"token": FakePingCodeClient.valid_token, "base_url": base_url},
+    )
+    assert login.status_code == 200, login.text
+    other_headers = {"X-CSRF-Token": login.json()["csrf_token"]}
+    other_listing = client.get("/api/whiteboards").json()
+    assert other_listing["my_boards"] == []
+    assert [board["id"] for board in other_listing["shared_boards"]] == [doc_id]
+    assert client.get(f"/api/whiteboards/{doc_id}").status_code == 200
+    assert client.patch(f"/api/whiteboards/{doc_id}", json={"title": "hack"}, headers=other_headers).status_code == 403
+    assert client.delete(f"/api/whiteboards/{doc_id}", headers=other_headers).status_code == 403
+
+    # Anonymous team viewers cannot open someone else's personal board.
+    assert client.delete("/api/session", headers=other_headers).status_code == 200
+    anonymous = client.get(f"/api/whiteboards/{doc_id}", headers={"X-Team-Key": team_id})
+    assert anonymous.status_code == 403

@@ -10345,3 +10345,102 @@ a.source-ticket-chip:hover {
   flex-basis: 100%;
   margin: 0;
 }
+
+/* ==========================================================================
+   WHITEBOARD BOARD BAR (R10: quarter boards + personal boards)
+   ========================================================================== */
+.whiteboard-board-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 18px;
+  padding: 10px 14px;
+  margin-bottom: 12px;
+}
+
+.wb-board-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.wb-board-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.wb-quarter-select {
+  height: 30px;
+  padding: 0 8px;
+  font-size: 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--ink);
+}
+
+.wb-board-hint {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.wb-board-group-personal {
+  flex: 1 1 320px;
+}
+
+.wb-board-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 4px 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+}
+
+.wb-board-chip.is-active {
+  border-color: var(--brand);
+  background: var(--surface-2);
+}
+
+.wb-board-chip-name {
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  border: 0;
+  background: transparent;
+  padding: 2px 0;
+  font-size: 12px;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.wb-chip-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.wb-chip-icon:hover {
+  background: var(--surface-3);
+  color: var(--ink);
+}
+
+.wb-chip-icon.is-on {
+  color: var(--brand);
+}
+
+.wb-chip-icon.wb-chip-danger:hover {
+  color: var(--danger);
+}

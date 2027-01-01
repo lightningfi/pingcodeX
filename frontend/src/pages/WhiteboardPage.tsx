@@ -10,6 +10,7 @@ import {
   Excalidraw,
   FONT_FAMILY,
   convertToExcalidrawElements,
+  exportToBlob,
   getSceneVersion,
   getVisibleSceneBounds,
   serializeAsJSON,
@@ -25,10 +26,15 @@ import {
   AlertTriangle,
   Check,
   Columns3,
+  Download,
   Loader2,
+  Pencil,
+  Plus,
   RefreshCw,
   Save,
   Search,
+  Share2,
+  Trash2,
 } from "lucide-react";
 import { ApiError, api, errorMessage, readStoredTeamKey, setTeamRequestContext } from "../api";
 import { NodeInspector } from "../components/NodeInspector";
@@ -40,6 +46,7 @@ import type {
   Role,
   SessionInfo,
   WhiteboardBoard,
+  WhiteboardListResponse,
 } from "../types";
 import {
   ROLE_SHORT,
@@ -605,6 +612,28 @@ function clockLabel(timestamp: number | null | undefined): string {
   });
 }
 
+function safeFileName(value: string): string {
+  return (value || "traceboard-whiteboard").replace(/[\\/:*?"<>|]+/g, "-").trim().slice(0, 60) || "traceboard-whiteboard";
+}
+
+function downloadBlob(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
+
+interface ActiveDoc {
+  kind: "team" | "personal";
+  id: string | null;
+  quarter: string | null;
+  title: string;
+}
+
 export default function WhiteboardPage({
   session,
   onSessionExpired,
@@ -622,6 +651,13 @@ export default function WhiteboardPage({
   const [saveState, setSaveState] = useState<SaveState>("idle");
   const [saveError, setSaveError] = useState<string | null>(null);
   const [conflict, setConflict] = useState<ConflictInfo | null>(null);
+  const [boardList, setBoardList] = useState<WhiteboardListResponse | null>(null);
+  const [activeDoc, setActiveDoc] = useState<ActiveDoc | null>(null);
+  const activeDocRef = useRef<ActiveDoc | null>(null);
+  activeDocRef.current = activeDoc;
+  const [teamQuarter, setTeamQuarter] = useState("");
+  const [boardBusy, setBoardBusy] = useState(false);
+  const [exporting, setExporting] = useState<"png" | "scene" | null>(null);
   const [meta, setMeta] = useState<{
     version: number;
     updated_at: number | null;
@@ -729,12 +765,83 @@ export default function WhiteboardPage({
     setEditorKey((value) => value + 1);
   }, []);
 
+  const fetchActiveBoard = useCallback(async (): Promise<WhiteboardBoard | null> => {
+    const current = activeDocRef.current;
+    if (current?.kind === "personal" && current.id) {
+      return (await api.whiteboardDoc(current.id)).board;
+    }
+    return (await api.whiteboard(current?.quarter ?? null)).board;
+  }, []);
+
+  const refreshBoardList = useCallback(async (): Promise<WhiteboardListResponse> => {
+    const list = await api.whiteboardList();
+    setBoardList(list);
+    return list;
+  }, []);
+
+  const openTeamBoard = useCallback(
+    async (quarter: string) => {
+      setBoardBusy(true);
+      try {
+        const response = await api.whiteboard(quarter);
+        const board = response.board;
+        applyBoardToEditor(board);
+        setTeamQuarter(quarter);
+        setActiveDoc({ kind: "team", id: board?.id ?? null, quarter, title: board?.title || "" });
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 401) {
+          onSessionExpired(err.message);
+          return;
+        }
+        notify(errorMessage(err, "读取团队白板失败，请稍后重试。"), "error");
+      } finally {
+        setBoardBusy(false);
+      }
+    },
+    [applyBoardToEditor, notify, onSessionExpired],
+  );
+
+  const openPersonalBoard = useCallback(
+    async (docId: string, preloaded?: WhiteboardBoard | null) => {
+      setBoardBusy(true);
+      try {
+        const board = preloaded ?? (await api.whiteboardDoc(docId)).board;
+        applyBoardToEditor(board);
+        setActiveDoc({
+          kind: "personal",
+          id: board.id ?? docId,
+          quarter: null,
+          title: board.title || "",
+        });
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 401) {
+          onSessionExpired(err.message);
+          return;
+        }
+        notify(errorMessage(err, "读取个人白板失败，请稍后重试。"), "error");
+      } finally {
+        setBoardBusy(false);
+      }
+    },
+    [applyBoardToEditor, notify, onSessionExpired],
+  );
+
   const loadWhiteboard = useCallback(async () => {
     setLoading(true);
     setLoadError(null);
     try {
-      const response = await api.whiteboard();
-      applyBoardToEditor(response.board);
+      const list = await api.whiteboardList();
+      setBoardList(list);
+      const response = await api.whiteboard(list.current_quarter);
+      const board = response.board;
+      applyBoardToEditor(board);
+      setTeamQuarter(list.current_quarter);
+      setActiveDoc({
+        kind: "team",
+        id: board?.id ?? null,
+        quarter: list.current_quarter,
+        title: board?.title || "",
+      });
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
         onSessionExpired(err.message);
@@ -865,12 +972,26 @@ export default function WhiteboardPage({
       setSaveState("saving");
       setSaveError(null);
       try {
-        const response = await api.saveWhiteboard({
-          title: titleRef.current.trim() || "Scrum 规划白板",
-          scene,
-          base_version: baseVersion,
-        });
+        const currentDoc = activeDocRef.current;
+        const saveTitle = titleRef.current.trim() || "Scrum 规划白板";
+        const response =
+          currentDoc?.kind === "personal" && currentDoc.id
+            ? await api.saveWhiteboardDoc(currentDoc.id, {
+                title: saveTitle,
+                scene,
+                base_version: baseVersion,
+              })
+            : await api.saveWhiteboard({
+                title: saveTitle,
+                scene,
+                base_version: baseVersion,
+                quarter: currentDoc?.quarter ?? undefined,
+              });
         if (generation !== loadGenerationRef.current) return false;
+        if (response.board?.id && currentDoc && currentDoc.id === null) {
+          setActiveDoc({ ...currentDoc, id: response.board.id });
+          void refreshBoardList().catch(() => undefined);
+        }
         versionRef.current = response.board.version;
         setMeta({
           version: response.board.version,
@@ -890,7 +1011,7 @@ export default function WhiteboardPage({
         if (err instanceof ApiError && err.code === "WHITEBOARD_VERSION_CONFLICT") {
           let latest: WhiteboardBoard | null = null;
           try {
-            latest = (await api.whiteboard()).board;
+            latest = await fetchActiveBoard();
           } catch {
             latest = null;
           }
@@ -914,7 +1035,7 @@ export default function WhiteboardPage({
         }
       }
     },
-    [notify, onSessionExpired, scheduleSave],
+    [fetchActiveBoard, notify, onSessionExpired, refreshBoardList, scheduleSave],
   );
 
   const persistRef = useRef(persist);
@@ -983,8 +1104,8 @@ export default function WhiteboardPage({
 
   const reloadFromServer = useCallback(async () => {
     try {
-      const response = await api.whiteboard();
-      applyBoardToEditor(response.board);
+      const board = await fetchActiveBoard();
+      applyBoardToEditor(board);
       notify("已重新加载白板最新版本。", "success");
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
@@ -993,7 +1114,7 @@ export default function WhiteboardPage({
       }
       notify(errorMessage(err, "重新加载白板失败，请稍后重试。"), "error");
     }
-  }, [applyBoardToEditor, notify, onSessionExpired]);
+  }, [applyBoardToEditor, fetchActiveBoard, notify, onSessionExpired]);
 
   const handleManualReload = () => {
     if ((dirtyRef.current || savingRef.current || conflictRef.current) &&
@@ -1020,6 +1141,118 @@ export default function WhiteboardPage({
     dirtyRef.current = true;
     setSaveState("dirty");
     void persistRef.current(latest.version);
+  };
+
+  const handleSelectQuarter = (quarter: string) => {
+    if (!quarter) return;
+    if (activeDoc?.kind === "team" && quarter === teamQuarter) return;
+    if ((dirtyRef.current || savingRef.current || conflictRef.current) &&
+        !window.confirm("切换白板会丢弃尚未保存的更改，确定继续吗？")) {
+      return;
+    }
+    void openTeamBoard(quarter);
+  };
+
+  const handleCreatePersonal = async () => {
+    setBoardBusy(true);
+    try {
+      const response = await api.createWhiteboard({ title: "我的规划白板" });
+      await refreshBoardList();
+      await openPersonalBoard(String(response.board.id || ""), response.board);
+      notify("已创建个人白板。", "success");
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        onSessionExpired(err.message);
+        return;
+      }
+      notify(errorMessage(err, "创建个人白板失败。"), "error");
+    } finally {
+      setBoardBusy(false);
+    }
+  };
+
+  const handleRenamePersonal = async (doc: { id: string; title: string }) => {
+    const next = window.prompt("白板名称", doc.title);
+    if (next === null) return;
+    const nextTitle = next.trim();
+    if (!nextTitle) return;
+    try {
+      const response = await api.patchWhiteboardDoc(doc.id, { title: nextTitle });
+      await refreshBoardList();
+      if (activeDoc?.kind === "personal" && activeDoc.id === doc.id) {
+        setTitle(response.board.title);
+        titleRef.current = response.board.title;
+      }
+    } catch (err) {
+      notify(errorMessage(err, "重命名失败。"), "error");
+    }
+  };
+
+  const handleToggleSharePersonal = async (doc: { id: string; shared: boolean }) => {
+    try {
+      await api.patchWhiteboardDoc(doc.id, { shared: !doc.shared });
+      await refreshBoardList();
+      notify(doc.shared ? "已取消共享该白板。" : "已将该白板共享给团队成员。", "success");
+    } catch (err) {
+      notify(errorMessage(err, "修改共享设置失败。"), "error");
+    }
+  };
+
+  const handleDeletePersonal = async (doc: { id: string; title: string }) => {
+    if (!window.confirm(`确定删除个人白板「${doc.title}」吗？删除后无法恢复。`)) return;
+    setBoardBusy(true);
+    try {
+      await api.deleteWhiteboardDoc(doc.id);
+      const list = await refreshBoardList();
+      if (activeDoc?.kind === "personal" && activeDoc.id === doc.id) {
+        await openTeamBoard(teamQuarter || list.current_quarter);
+      }
+      notify("已删除个人白板。", "success");
+    } catch (err) {
+      notify(errorMessage(err, "删除个人白板失败。"), "error");
+    } finally {
+      setBoardBusy(false);
+    }
+  };
+
+  const handleExportPng = async () => {
+    const instance = apiRef.current;
+    if (!instance || exporting) return;
+    setExporting("png");
+    try {
+      const blob = await exportToBlob({
+        elements: instance.getSceneElements(),
+        appState: instance.getAppState(),
+        files: instance.getFiles(),
+        exportPadding: 24,
+      });
+      downloadBlob(blob, `${safeFileName(titleRef.current)}.png`);
+      notify("已导出白板 PNG。", "success");
+    } catch (err) {
+      notify(errorMessage(err, "导出 PNG 失败。"), "error");
+    } finally {
+      setExporting(null);
+    }
+  };
+
+  const handleExportScene = () => {
+    const instance = apiRef.current;
+    if (!instance) return;
+    try {
+      const content = serializeAsJSON(
+        instance.getSceneElements(),
+        instance.getAppState(),
+        instance.getFiles(),
+        "local",
+      );
+      downloadBlob(
+        new Blob([content], { type: "application/json" }),
+        `${safeFileName(titleRef.current)}.excalidraw`,
+      );
+      notify("已导出 .excalidraw 场景文件。", "success");
+    } catch (err) {
+      notify(errorMessage(err, "导出场景失败。"), "error");
+    }
   };
 
   const handleTitleChange = (value: string) => {
@@ -1142,6 +1375,26 @@ export default function WhiteboardPage({
     notify("已添加 Scrum 列：待办 / 进行中 / 评审中 / 已完成。", "success");
   };
 
+  const quarterOptions = (() => {
+    const options = (sourceBoard?.periods.quarters ?? []).map((quarter) => ({
+      id: quarter.id,
+      label: quarter.label,
+    }));
+    const seen = new Set(options.map((option) => option.id));
+    const extras: string[] = [];
+    if (boardList?.current_quarter) extras.push(boardList.current_quarter);
+    for (const board of boardList?.team_boards ?? []) {
+      if (board.quarter) extras.push(board.quarter);
+    }
+    for (const id of extras) {
+      if (!seen.has(id)) {
+        options.push({ id, label: id });
+        seen.add(id);
+      }
+    }
+    return options;
+  })();
+
   const saveLabel = (() => {
     if (saveState === "conflict") return "存在保存冲突";
     if (saveState === "saving") return "保存中…";
@@ -1199,11 +1452,30 @@ export default function WhiteboardPage({
           <div className="plan-crumbs"><span>规划中心</span><span>/</span><strong>规划白板</strong></div>
           <h1>规划白板</h1>
           <p>
-            Excalidraw 自托管白板 · 从 PingCode 看板缓存生成工作项卡片 · 场景保存到本服务 SQLite ·
-            P0 为共享保存（非实时协作），所有登录用户可编辑，不会写回 PingCode。
+            Excalidraw 自托管白板 · 团队按季度共享白板（全员可见可编辑）+ 个人白板 · 从 PingCode 看板缓存生成工作项卡片 ·
+            保存到本服务 SQLite，支持导出 PNG / .excalidraw · 不会写回 PingCode。
           </p>
         </div>
         <div className="page-actions whiteboard-actions">
+          <button
+            type="button"
+            className="btn btn-quiet"
+            data-testid="whiteboard-export-png"
+            onClick={() => void handleExportPng()}
+            disabled={exporting === "png"}
+          >
+            <Download size={16} aria-hidden="true" />
+            {exporting === "png" ? "导出中…" : "导出 PNG"}
+          </button>
+          <button
+            type="button"
+            className="btn btn-quiet"
+            data-testid="whiteboard-export-scene"
+            onClick={handleExportScene}
+          >
+            <Download size={16} aria-hidden="true" />
+            导出场景
+          </button>
           <button
             type="button"
             className="btn btn-quiet"
@@ -1281,6 +1553,115 @@ export default function WhiteboardPage({
           <button type="button" className="btn btn-quiet btn-small" onClick={handleSaveNow}>重试保存</button>
         </div>
       ) : null}
+
+      <div className="whiteboard-board-bar card" data-testid="whiteboard-board-bar">
+        <div className="wb-board-group">
+          <span className="wb-board-label">团队白板</span>
+          <select
+            className="wb-quarter-select"
+            data-testid="whiteboard-quarter-select"
+            value={activeDoc?.kind === "team" ? teamQuarter : ""}
+            disabled={boardBusy}
+            aria-label="选择团队白板的季度"
+            onChange={(event) => handleSelectQuarter(event.target.value)}
+          >
+            {activeDoc?.kind !== "team" ? <option value="">— 个人白板 —</option> : null}
+            {quarterOptions.map((option) => (
+              <option key={option.id} value={option.id}>{option.label}</option>
+            ))}
+          </select>
+          <span className="wb-board-hint">
+            {activeDoc?.kind === "team"
+              ? `团队共享白板 · ${teamQuarter}${teamQuarter === boardList?.current_quarter ? " · 当前季度" : ""}`
+              : "正在查看个人白板"}
+          </span>
+        </div>
+        <div className="wb-board-group wb-board-group-personal">
+          <span className="wb-board-label">我的白板</span>
+          {(boardList?.my_boards ?? []).map((doc) => (
+            <span
+              key={doc.id}
+              className={cn(
+                "wb-board-chip",
+                activeDoc?.kind === "personal" && activeDoc.id === doc.id && "is-active",
+              )}
+            >
+              <button
+                type="button"
+                className="wb-board-chip-name"
+                data-testid={`whiteboard-open-doc-${doc.id}`}
+                disabled={boardBusy}
+                title={doc.title}
+                onClick={() => void openPersonalBoard(doc.id)}
+              >
+                {doc.title}
+              </button>
+              <button
+                type="button"
+                className="wb-chip-icon"
+                data-testid={`whiteboard-rename-${doc.id}`}
+                title="重命名"
+                aria-label="重命名白板"
+                onClick={() => void handleRenamePersonal(doc)}
+              >
+                <Pencil size={12} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                className={cn("wb-chip-icon", doc.shared && "is-on")}
+                data-testid={`whiteboard-share-${doc.id}`}
+                title={doc.shared ? "取消共享" : "共享给团队成员"}
+                aria-label="切换共享"
+                onClick={() => void handleToggleSharePersonal(doc)}
+              >
+                <Share2 size={12} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                className="wb-chip-icon wb-chip-danger"
+                data-testid={`whiteboard-delete-${doc.id}`}
+                title="删除白板"
+                aria-label="删除白板"
+                onClick={() => void handleDeletePersonal(doc)}
+              >
+                <Trash2 size={12} aria-hidden="true" />
+              </button>
+            </span>
+          ))}
+          {(boardList?.shared_boards ?? []).map((doc) => (
+            <span
+              key={doc.id}
+              className={cn(
+                "wb-board-chip",
+                activeDoc?.kind === "personal" && activeDoc.id === doc.id && "is-active",
+              )}
+            >
+              <button
+                type="button"
+                className="wb-board-chip-name"
+                data-testid={`whiteboard-open-doc-${doc.id}`}
+                disabled={boardBusy}
+                title={`${doc.title} · 共享自 ${doc.owner_name || "成员"}`}
+                onClick={() => void openPersonalBoard(doc.id)}
+              >
+                {doc.title}（{doc.owner_name || "共享"}）
+              </button>
+            </span>
+          ))}
+          {session.authenticated ? (
+            <button
+              type="button"
+              className="btn btn-quiet btn-small"
+              data-testid="whiteboard-create-personal"
+              disabled={boardBusy}
+              onClick={() => void handleCreatePersonal()}
+            >
+              <Plus size={14} aria-hidden="true" />
+              新建个人白板
+            </button>
+          ) : null}
+        </div>
+      </div>
 
       <div className="whiteboard-workspace">
         <aside className="whiteboard-sidebar card" data-testid="whiteboard-sidebar">

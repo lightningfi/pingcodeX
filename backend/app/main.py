@@ -16,6 +16,7 @@ from collections import defaultdict
 from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
+from zoneinfo import ZoneInfo
 
 from fastapi import Depends, FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
@@ -38,6 +39,8 @@ from .models import (
     TeamCredentialUpdate,
     TeamLogoUpdate,
     TeamSwitch,
+    WhiteboardCreate,
+    WhiteboardMetaUpdate,
     WhiteboardSave,
     WorkspaceSettings,
     normalise_team_key,
@@ -45,6 +48,8 @@ from .models import (
 from .pingcode import PingCodeClient
 from .planning import (
     build_board,
+    preferred_quarter_id,
+    quarter_id,
     resolve_role,
     summarize_item,
 )
@@ -1686,18 +1691,66 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return board_for_session(session, view, period)
 
     # ------------------------------------------------------------------ whiteboard
-    @app.get("/api/whiteboard")
-    def get_whiteboard(
-        session: dict[str, Any] = Depends(viewer_session),
-    ) -> dict[str, Any]:
-        return {"board": db.get_whiteboard(session["workspace_key"])}
+    def current_plan_day() -> date:
+        override = getattr(app.state, "today_override", None)
+        if isinstance(override, datetime):
+            return override.date()
+        if isinstance(override, date):
+            return override
+        return datetime.now(ZoneInfo(settings.plan_timezone)).date()
 
-    @app.put("/api/whiteboard")
-    def put_whiteboard(
-        body: WhiteboardSave,
-        session: dict[str, Any] = Depends(whiteboard_editor_session),
-    ) -> dict[str, Any]:
-        """Shared scene save; all team members may edit, version-checked."""
+    def default_team_quarter(session: dict[str, Any]) -> str:
+        workspace_key = str(session.get("workspace_key") or "")
+        stored = db.get_team_periods(workspace_key).get("quarter")
+        if stored:
+            return stored
+        today = current_plan_day()
+        return quarter_id(today) if session.get("demo") else preferred_quarter_id(today)
+
+    def validate_quarter(value: str | None) -> str | None:
+        if value is None or value == "":
+            return None
+        text = str(value).strip()
+        if not QUARTER_PERIOD_RE.fullmatch(text):
+            raise AppError(422, "INVALID_PERIOD", "季度格式应为 YYYY-Q1 到 YYYY-Q4。")
+        return text
+
+    def session_user_id(session: dict[str, Any]) -> str:
+        if session.get("_shared_viewer"):
+            return ""
+        user = session.get("user") if isinstance(session.get("user"), dict) else {}
+        return str(user.get("id") or "")
+
+    def session_user_name(session: dict[str, Any]) -> str:
+        user = session.get("user") if isinstance(session.get("user"), dict) else {}
+        return str(user.get("name") or "")
+
+    def whiteboard_doc_public(doc: dict[str, Any], viewer_user_id: str) -> dict[str, Any]:
+        return {
+            "id": doc["id"],
+            "kind": doc["kind"],
+            "quarter": doc["quarter"],
+            "owner_id": doc["owner_id"],
+            "owner_name": doc["owner_name"],
+            "shared": bool(doc.get("shared")),
+            "title": doc["title"],
+            "scene": doc["scene"],
+            "version": doc["version"],
+            "created_at": doc["created_at"],
+            "updated_at": doc["updated_at"],
+            "updated_by_id": doc["updated_by_id"],
+            "updated_by_name": doc["updated_by_name"],
+            "is_owner": bool(viewer_user_id) and doc["owner_id"] == viewer_user_id,
+        }
+
+    def personal_doc_visible(doc: dict[str, Any], user_id: str) -> bool:
+        if doc["kind"] == "team":
+            return True
+        if not user_id:
+            return False
+        return doc["owner_id"] == user_id or bool(doc.get("shared"))
+
+    def validate_whiteboard_scene(body: WhiteboardSave) -> dict[str, Any]:
         scene = body.scene
         elements = scene.get("elements")
         if not isinstance(elements, list) or len(elements) > 15_000:
@@ -1715,22 +1768,192 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "WHITEBOARD_TOO_LARGE",
                 "白板内容过大（上限约 16 MB），请减少嵌入图片后重试。",
             )
-        user = session.get("user") if isinstance(session.get("user"), dict) else {}
-        board = db.save_whiteboard(
-            session["workspace_key"],
-            body.title,
-            scene,
-            body.base_version,
-            str(user.get("id") or ""),
-            str(user.get("name") or "未知用户"),
+        return scene
+
+    def ensure_whiteboard_csrf(request: Request, session: dict[str, Any]) -> None:
+        if session.get("_shared_viewer"):
+            return
+        supplied = request.headers.get("x-csrf-token", "")
+        expected = str(session.get("csrf") or "")
+        if not expected or not hmac.compare_digest(supplied, expected):
+            raise AppError(403, "CSRF_INVALID", "请求校验失败，请刷新页面后重试。")
+
+    def ensure_doc_visible(doc: dict[str, Any] | None, session: dict[str, Any]) -> dict[str, Any]:
+        if doc is None or doc["workspace_key"] != session["workspace_key"]:
+            raise AppError(404, "WHITEBOARD_NOT_FOUND", "白板不存在或已被删除。")
+        if not personal_doc_visible(doc, session_user_id(session)):
+            raise AppError(403, "WHITEBOARD_FORBIDDEN", "没有访问这张白板的权限。")
+        return doc
+
+    @app.get("/api/whiteboard")
+    def get_whiteboard(
+        quarter: str | None = None,
+        session: dict[str, Any] = Depends(viewer_session),
+    ) -> dict[str, Any]:
+        """Team shared whiteboard for one quarter (default: team current quarter)."""
+        target = validate_quarter(quarter) or default_team_quarter(session)
+        doc = db.find_team_whiteboard(session["workspace_key"], target)
+        if doc is None:
+            return {"board": None}
+        return {"board": whiteboard_doc_public(doc, session_user_id(session))}
+
+    @app.put("/api/whiteboard")
+    def put_whiteboard(
+        body: WhiteboardSave,
+        session: dict[str, Any] = Depends(whiteboard_editor_session),
+    ) -> dict[str, Any]:
+        """Save the team's quarter whiteboard; creates it on the first save."""
+        workspace_key = session["workspace_key"]
+        target = validate_quarter(body.quarter) or default_team_quarter(session)
+        scene = validate_whiteboard_scene(body)
+        user_id = session_user_id(session)
+        user_name = session_user_name(session) or "访客"
+        existing = db.find_team_whiteboard(workspace_key, target)
+        if existing is None:
+            if int(body.base_version) != 0:
+                raise AppError(
+                    409,
+                    "WHITEBOARD_VERSION_CONFLICT",
+                    "白板已被其他用户更新。为避免覆盖对方修改，请先重新加载最新版本。",
+                )
+            doc = db.create_whiteboard_doc(
+                f"team-{uuid.uuid4().hex[:12]}",
+                workspace_key,
+                "team",
+                target,
+                "",
+                "",
+                False,
+                body.title,
+                scene,
+                user_id,
+                user_name,
+            )
+            return {"board": whiteboard_doc_public(doc, user_id)}
+        saved = db.save_whiteboard_doc(
+            existing["id"], body.title, scene, body.base_version, user_id, user_name
         )
-        if board is None:
+        if saved is None:
             raise AppError(
                 409,
                 "WHITEBOARD_VERSION_CONFLICT",
                 "白板已被其他用户更新。为避免覆盖对方修改，请先重新加载最新版本。",
             )
-        return {"board": board}
+        return {"board": whiteboard_doc_public(saved, user_id)}
+
+    @app.get("/api/whiteboards")
+    def list_whiteboards(
+        session: dict[str, Any] = Depends(viewer_session),
+    ) -> dict[str, Any]:
+        workspace_key = session["workspace_key"]
+        user_id = session_user_id(session)
+        docs = db.list_whiteboard_docs(workspace_key)
+        return {
+            "current_quarter": default_team_quarter(session),
+            "team_boards": [doc for doc in docs if doc["kind"] == "team" and doc["quarter"]],
+            "my_boards": [
+                doc
+                for doc in docs
+                if doc["kind"] == "personal" and user_id and doc["owner_id"] == user_id
+            ],
+            "shared_boards": [
+                doc
+                for doc in docs
+                if doc["kind"] == "personal"
+                and user_id
+                and doc["shared"]
+                and doc["owner_id"] != user_id
+            ],
+        }
+
+    @app.post("/api/whiteboards")
+    def create_personal_whiteboard(
+        body: WhiteboardCreate,
+        session: dict[str, Any] = Depends(current_session),
+    ) -> dict[str, Any]:
+        """Create a personal whiteboard owned by the logged-in user."""
+        user_id = session_user_id(session)
+        user_name = session_user_name(session) or "Scrum Master"
+        empty_scene = {
+            "type": "excalidraw",
+            "version": 2,
+            "elements": [],
+            "appState": {},
+            "files": {},
+        }
+        doc = db.create_whiteboard_doc(
+            f"personal-{uuid.uuid4().hex[:12]}",
+            session["workspace_key"],
+            "personal",
+            "",
+            user_id,
+            user_name,
+            False,
+            body.title,
+            empty_scene,
+            user_id,
+            user_name,
+        )
+        return {"board": whiteboard_doc_public(doc, user_id)}
+
+    @app.get("/api/whiteboards/{doc_id}")
+    def get_whiteboard_doc(
+        doc_id: str,
+        session: dict[str, Any] = Depends(viewer_session),
+    ) -> dict[str, Any]:
+        doc = ensure_doc_visible(db.get_whiteboard_doc(doc_id), session)
+        return {"board": whiteboard_doc_public(doc, session_user_id(session))}
+
+    @app.put("/api/whiteboards/{doc_id}")
+    def put_whiteboard_doc(
+        doc_id: str,
+        body: WhiteboardSave,
+        request: Request,
+        session: dict[str, Any] = Depends(viewer_session),
+    ) -> dict[str, Any]:
+        doc = ensure_doc_visible(db.get_whiteboard_doc(doc_id), session)
+        ensure_whiteboard_csrf(request, session)
+        scene = validate_whiteboard_scene(body)
+        user_id = session_user_id(session)
+        saved = db.save_whiteboard_doc(
+            doc["id"], body.title, scene, body.base_version, user_id, session_user_name(session) or "访客"
+        )
+        if saved is None:
+            raise AppError(
+                409,
+                "WHITEBOARD_VERSION_CONFLICT",
+                "白板已被其他用户更新。为避免覆盖对方修改，请先重新加载最新版本。",
+            )
+        return {"board": whiteboard_doc_public(saved, user_id)}
+
+    @app.patch("/api/whiteboards/{doc_id}")
+    def patch_whiteboard_doc(
+        doc_id: str,
+        body: WhiteboardMetaUpdate,
+        session: dict[str, Any] = Depends(current_session),
+    ) -> dict[str, Any]:
+        doc = ensure_doc_visible(db.get_whiteboard_doc(doc_id), session)
+        user_id = session_user_id(session)
+        if doc["kind"] != "personal" or doc["owner_id"] != user_id:
+            raise AppError(403, "WHITEBOARD_FORBIDDEN", "只有白板创建者可以修改名称或共享设置。")
+        title = body.title.strip() if isinstance(body.title, str) else None
+        if title is not None and not title:
+            raise AppError(422, "INVALID_WHITEBOARD", "白板标题不能为空。")
+        updated = db.update_whiteboard_doc_meta(doc_id, title=title, shared=body.shared)
+        assert updated is not None
+        return {"board": whiteboard_doc_public(updated, user_id)}
+
+    @app.delete("/api/whiteboards/{doc_id}")
+    def delete_whiteboard_doc_endpoint(
+        doc_id: str,
+        session: dict[str, Any] = Depends(current_session),
+    ) -> dict[str, Any]:
+        doc = ensure_doc_visible(db.get_whiteboard_doc(doc_id), session)
+        user_id = session_user_id(session)
+        if doc["kind"] != "personal" or doc["owner_id"] != user_id:
+            raise AppError(403, "WHITEBOARD_FORBIDDEN", "只有白板创建者可以删除这张白板。")
+        db.delete_whiteboard_doc(doc_id)
+        return {"ok": True}
 
     # ------------------------------------------------------------ sprint leaves
     SPRINT_PERIOD_RE = re.compile(r"^sprint:\d{4}-\d{2}-\d{2}:\d{4}-\d{2}-\d{2}$")

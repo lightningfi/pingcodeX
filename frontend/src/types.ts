@@ -486,4 +486,34 @@ export interface WhiteboardBoard {
   updated_at: number;
   updated_by_id: string;
   updated_by_name: string;
+  id?: string;
+  kind?: "team" | "personal";
+  quarter?: string;
+  owner_id?: string;
+  owner_name?: string;
+  shared?: boolean;
+  is_owner?: boolean;
+  created_at?: number;
+}
+
+export interface WhiteboardDocMeta {
+  id: string;
+  kind: "team" | "personal";
+  quarter: string;
+  owner_id: string;
+  owner_name: string;
+  shared: boolean;
+  title: string;
+  version: number;
+  created_at: number;
+  updated_at: number;
+  updated_by_id: string;
+  updated_by_name: string;
+}
+
+export interface WhiteboardListResponse {
+  current_quarter: string;
+  team_boards: WhiteboardDocMeta[];
+  my_boards: WhiteboardDocMeta[];
+  shared_boards: WhiteboardDocMeta[];
 }

@@ -141,13 +141,14 @@ class TeamCredentialUpdate(BaseModel):
 
 
 class WhiteboardSave(BaseModel):
-    """Shared Excalidraw scene snapshot (single board per workspace, P0)."""
+    """Shared Excalidraw scene snapshot (team quarter board, or a doc by id)."""
 
     model_config = ConfigDict(str_strip_whitespace=True)
 
     title: str = Field(default="Scrum 规划白板", min_length=1, max_length=80)
     scene: dict[str, Any]
     base_version: int = Field(default=0, ge=0)
+    quarter: str | None = Field(default=None, max_length=16)
 
     @field_validator("title")
     @classmethod
@@ -155,6 +156,19 @@ class WhiteboardSave(BaseModel):
         if not value.strip():
             raise ValueError("白板标题不能为空")
         return value.strip()
+
+
+class WhiteboardCreate(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    title: str = Field(default="我的规划白板", min_length=1, max_length=80)
+
+
+class WhiteboardMetaUpdate(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    title: str | None = Field(default=None, max_length=80)
+    shared: bool | None = None
 
 
 class TeamLogoUpdate(BaseModel):

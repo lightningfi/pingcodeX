@@ -15,6 +15,7 @@ import type {
   TeamSummary,
   ViewKind,
   WhiteboardBoard,
+  WhiteboardListResponse,
   WorkspaceSettings,
 } from "./types";
 
@@ -175,15 +176,44 @@ export const api = {
   sync: () => request<SyncResponse>("/sync", { method: "POST" }),
   startSyncJob: () => request<SyncJobStartResponse>("/sync/jobs", { method: "POST" }),
   syncStatus: () => request<SyncStatusResponse>("/sync/status"),
-  whiteboard: () => request<{ board: WhiteboardBoard | null }>("/whiteboard"),
+  whiteboard: (quarter?: string | null) =>
+    request<{ board: WhiteboardBoard | null }>(
+      quarter ? `/whiteboard?quarter=${encodeURIComponent(quarter)}` : "/whiteboard",
+    ),
   saveWhiteboard: (payload: {
     title: string;
     scene: Record<string, unknown>;
     base_version: number;
+    quarter?: string | null;
   }) =>
     request<{ board: WhiteboardBoard }>("/whiteboard", {
       method: "PUT",
       body: JSON.stringify(payload),
+    }),
+  whiteboardList: () => request<WhiteboardListResponse>("/whiteboards"),
+  whiteboardDoc: (docId: string) =>
+    request<{ board: WhiteboardBoard }>(`/whiteboards/${encodeURIComponent(docId)}`),
+  saveWhiteboardDoc: (
+    docId: string,
+    payload: { title: string; scene: Record<string, unknown>; base_version: number },
+  ) =>
+    request<{ board: WhiteboardBoard }>(`/whiteboards/${encodeURIComponent(docId)}`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+  createWhiteboard: (payload: { title: string }) =>
+    request<{ board: WhiteboardBoard }>("/whiteboards", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  patchWhiteboardDoc: (docId: string, payload: { title?: string; shared?: boolean }) =>
+    request<{ board: WhiteboardBoard }>(`/whiteboards/${encodeURIComponent(docId)}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  deleteWhiteboardDoc: (docId: string) =>
+    request<{ ok: boolean }>(`/whiteboards/${encodeURIComponent(docId)}`, {
+      method: "DELETE",
     }),
   board: (view: ViewKind, periodId?: string | null) => {
     const params = new URLSearchParams({ view });

@@ -203,6 +203,24 @@ class Database:
                     updated_by_name TEXT NOT NULL DEFAULT '',
                     PRIMARY KEY (workspace_key, period_id, person_id)
                 );
+                CREATE TABLE IF NOT EXISTS whiteboard_docs (
+                    id TEXT PRIMARY KEY,
+                    workspace_key TEXT NOT NULL,
+                    kind TEXT NOT NULL DEFAULT 'team',
+                    quarter TEXT NOT NULL DEFAULT '',
+                    owner_id TEXT NOT NULL DEFAULT '',
+                    owner_name TEXT NOT NULL DEFAULT '',
+                    shared INTEGER NOT NULL DEFAULT 0,
+                    title TEXT NOT NULL,
+                    scene_json TEXT NOT NULL,
+                    version INTEGER NOT NULL DEFAULT 1,
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL,
+                    updated_by_id TEXT NOT NULL DEFAULT '',
+                    updated_by_name TEXT NOT NULL DEFAULT ''
+                );
+                CREATE INDEX IF NOT EXISTS idx_whiteboard_docs_ws
+                    ON whiteboard_docs(workspace_key, kind, quarter);
                 CREATE TABLE IF NOT EXISTS team_periods (
                     workspace_key TEXT PRIMARY KEY,
                     quarter_period TEXT NOT NULL DEFAULT '',
@@ -238,6 +256,26 @@ class Database:
                 "UPDATE teams SET created_by_id = configured_by_id, "
                 "created_by_name = configured_by_name "
                 "WHERE (created_by_id IS NULL OR created_by_id = '') AND configured_by_id != ''"
+            )
+            # Migration (R10): pre-quarter single shared whiteboards become legacy
+            # team docs with quarter=''; the first team-quarter access adopts them.
+            conn.execute(
+                """
+                INSERT INTO whiteboard_docs(
+                    id, workspace_key, kind, quarter, owner_id, owner_name, shared,
+                    title, scene_json, version, created_at, updated_at,
+                    updated_by_id, updated_by_name
+                )
+                SELECT
+                    'team-legacy-' || substr(hex(randomblob(6)), 1, 12), w.workspace_key, 'team', '',
+                    '', '', 0, w.title, w.scene_json, w.version, w.updated_at, w.updated_at,
+                    w.updated_by_id, w.updated_by_name
+                FROM whiteboards w
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM whiteboard_docs d
+                    WHERE d.workspace_key = w.workspace_key AND d.kind = 'team'
+                )
+                """
             )
 
     # ------------------------------------------------------------------ sessions
@@ -1327,6 +1365,199 @@ class Database:
             ).fetchone()
         return self._whiteboard_public(saved)
 
+    # ------------------------------------------------- whiteboard documents (R10)
+    _WB_META_COLS = (
+        "id, workspace_key, kind, quarter, owner_id, owner_name, shared, "
+        "title, version, created_at, updated_at, updated_by_id, updated_by_name"
+    )
+
+    @staticmethod
+    def _whiteboard_doc_meta(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": row["id"],
+            "kind": row["kind"],
+            "quarter": row["quarter"],
+            "owner_id": row["owner_id"],
+            "owner_name": row["owner_name"],
+            "shared": bool(row["shared"]),
+            "title": row["title"],
+            "version": int(row["version"]),
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+            "updated_by_id": row["updated_by_id"],
+            "updated_by_name": row["updated_by_name"],
+        }
+
+    @classmethod
+    def _whiteboard_doc_full(cls, row: sqlite3.Row) -> dict[str, Any]:
+        data = cls._whiteboard_doc_meta(row)
+        try:
+            scene = json.loads(row["scene_json"])
+        except (TypeError, json.JSONDecodeError):
+            scene = {"type": "excalidraw", "version": 2, "elements": [], "appState": {}, "files": {}}
+        data["workspace_key"] = row["workspace_key"]
+        data["scene"] = scene
+        return data
+
+    def list_whiteboard_docs(self, workspace_key: str) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                f"SELECT {self._WB_META_COLS} FROM whiteboard_docs "
+                "WHERE workspace_key = ? ORDER BY updated_at DESC",
+                (workspace_key,),
+            ).fetchall()
+        return [self._whiteboard_doc_meta(row) for row in rows]
+
+    def get_whiteboard_doc(self, doc_id: str) -> dict[str, Any] | None:
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT * FROM whiteboard_docs WHERE id = ?", (doc_id,)).fetchone()
+        return self._whiteboard_doc_full(row) if row else None
+
+    def find_team_whiteboard(self, workspace_key: str, quarter: str) -> dict[str, Any] | None:
+        """Team shared board for one quarter; adopts a legacy unassigned board once."""
+
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM whiteboard_docs "
+                "WHERE workspace_key = ? AND kind = 'team' AND quarter = ?",
+                (workspace_key, quarter),
+            ).fetchone()
+            if row is not None:
+                return self._whiteboard_doc_full(row)
+            legacy = conn.execute(
+                "SELECT * FROM whiteboard_docs "
+                "WHERE workspace_key = ? AND kind = 'team' AND quarter = '' "
+                "ORDER BY created_at ASC",
+                (workspace_key,),
+            ).fetchone()
+            if legacy is None:
+                return None
+            conn.execute(
+                "UPDATE whiteboard_docs SET quarter = ?, updated_at = ? WHERE id = ?",
+                (quarter, time.time(), legacy["id"]),
+            )
+            row = conn.execute(
+                "SELECT * FROM whiteboard_docs WHERE id = ?", (legacy["id"],)
+            ).fetchone()
+            return self._whiteboard_doc_full(row) if row else None
+
+    def create_whiteboard_doc(
+        self,
+        doc_id: str,
+        workspace_key: str,
+        kind: str,
+        quarter: str,
+        owner_id: str,
+        owner_name: str,
+        shared: bool,
+        title: str,
+        scene: dict[str, Any],
+        updated_by_id: str,
+        updated_by_name: str,
+        now: float | None = None,
+    ) -> dict[str, Any]:
+        now = now if now is not None else time.time()
+        scene_json = json.dumps(scene, ensure_ascii=False, separators=(",", ":"))
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "INSERT INTO whiteboard_docs("
+                "id, workspace_key, kind, quarter, owner_id, owner_name, shared, title, "
+                "scene_json, version, created_at, updated_at, updated_by_id, updated_by_name"
+                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)",
+                (
+                    doc_id,
+                    workspace_key,
+                    kind,
+                    quarter,
+                    owner_id,
+                    owner_name,
+                    1 if shared else 0,
+                    title,
+                    scene_json,
+                    now,
+                    now,
+                    updated_by_id,
+                    updated_by_name,
+                ),
+            )
+            row = conn.execute(
+                "SELECT * FROM whiteboard_docs WHERE id = ?", (doc_id,)
+            ).fetchone()
+        return self._whiteboard_doc_full(row)
+
+    def save_whiteboard_doc(
+        self,
+        doc_id: str,
+        title: str,
+        scene: dict[str, Any],
+        base_version: int,
+        updated_by_id: str,
+        updated_by_name: str,
+        now: float | None = None,
+    ) -> dict[str, Any] | None:
+        now = now if now is not None else time.time()
+        scene_json = json.dumps(scene, ensure_ascii=False, separators=(",", ":"))
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT version FROM whiteboard_docs WHERE id = ?", (doc_id,)
+            ).fetchone()
+            if row is None:
+                return None
+            current_version = int(row["version"])
+            if int(base_version) != current_version:
+                return None
+            conn.execute(
+                "UPDATE whiteboard_docs SET title = ?, scene_json = ?, version = ?, "
+                "updated_at = ?, updated_by_id = ?, updated_by_name = ? WHERE id = ?",
+                (
+                    title,
+                    scene_json,
+                    current_version + 1,
+                    now,
+                    updated_by_id,
+                    updated_by_name,
+                    doc_id,
+                ),
+            )
+            saved = conn.execute(
+                "SELECT * FROM whiteboard_docs WHERE id = ?", (doc_id,)
+            ).fetchone()
+        return self._whiteboard_doc_full(saved)
+
+    def update_whiteboard_doc_meta(
+        self,
+        doc_id: str,
+        title: str | None = None,
+        shared: bool | None = None,
+        now: float | None = None,
+    ) -> dict[str, Any] | None:
+        now = now if now is not None else time.time()
+        sets: list[str] = []
+        params: list[Any] = []
+        if title is not None:
+            sets.append("title = ?")
+            params.append(title)
+        if shared is not None:
+            sets.append("shared = ?")
+            params.append(1 if shared else 0)
+        with self._lock, self._connect() as conn:
+            if sets:
+                sets.append("updated_at = ?")
+                params.append(now)
+                params.append(doc_id)
+                conn.execute(
+                    f"UPDATE whiteboard_docs SET {', '.join(sets)} WHERE id = ?", params
+                )
+            row = conn.execute(
+                "SELECT * FROM whiteboard_docs WHERE id = ?", (doc_id,)
+            ).fetchone()
+        return self._whiteboard_doc_full(row) if row else None
+
+    def delete_whiteboard_doc(self, doc_id: str) -> bool:
+        with self._lock, self._connect() as conn:
+            cursor = conn.execute("DELETE FROM whiteboard_docs WHERE id = ?", (doc_id,))
+        return cursor.rowcount > 0
+
     # ------------------------------------------------------------- member leaves
     def list_member_leaves(self, workspace_key: str) -> dict[str, dict[str, float]]:
         """Per-sprint leave hours: ``{period_id: {person_id: hours}}``."""
@@ -1442,6 +1673,7 @@ class Database:
                 "workitem_relations",
                 "sprints",
                 "whiteboards",
+                "whiteboard_docs",
                 "member_leaves",
                 "team_periods",
             ):
