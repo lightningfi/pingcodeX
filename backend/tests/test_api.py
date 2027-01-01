@@ -1861,3 +1861,73 @@ def test_whiteboard_boards_by_quarter_and_personal_boards(client, monkeypatch):
     assert client.delete("/api/session", headers=other_headers).status_code == 200
     anonymous = client.get(f"/api/whiteboards/{doc_id}", headers={"X-Team-Key": team_id})
     assert anonymous.status_code == 403
+
+
+def test_whiteboard_realtime_ws_presence_and_element_relay(app, client, monkeypatch):
+    from starlette.testclient import TestClient as StarletteTestClient
+
+    monkeypatch.setattr(main_module, "PingCodeClient", FakePingCodeClient)
+    base_url = "https://pingcode.corp.test"
+    setup = client.post(
+        "/api/setup/connect",
+        json={"token": FakePingCodeClient.valid_token, "base_url": base_url},
+    )
+    assert setup.status_code == 200, setup.text
+    headers = {"X-CSRF-Token": setup.json()["csrf_token"]}
+    team_id = setup.json()["active_team"]["id"]
+
+    with client.websocket_connect("/api/ws/whiteboard?kind=team&quarter=2026-Q4&client=c1") as ws1:
+        first = ws1.receive_json()
+        assert first["type"] == "presence"
+        assert [member["id"] for member in first["clients"]] == ["c1"]
+
+        with client.websocket_connect(
+            "/api/ws/whiteboard?kind=team&quarter=2026-Q4&client=c2"
+        ) as ws2:
+            pres2 = ws2.receive_json()
+            assert {member["id"] for member in pres2["clients"]} == {"c1", "c2"}
+            pres1 = ws1.receive_json()
+            assert {member["id"] for member in pres1["clients"]} == {"c1", "c2"}
+
+            ws1.send_json(
+                {"type": "elements", "elements": [{"id": "el-1", "type": "rectangle"}]}
+            )
+            relayed = ws2.receive_json()
+            assert relayed["type"] == "elements"
+            assert relayed["from"] == "c1"
+            assert relayed["elements"][0]["id"] == "el-1"
+
+            saved = client.put(
+                "/api/whiteboard",
+                json={
+                    "title": "实时白板",
+                    "scene": {
+                        "type": "excalidraw",
+                        "version": 2,
+                        "elements": [],
+                        "appState": {},
+                        "files": {},
+                    },
+                    "base_version": 0,
+                    "quarter": "2026-Q4",
+                },
+                headers=headers,
+            )
+            assert saved.status_code == 200, saved.text
+            event2 = ws2.receive_json()
+            assert event2["type"] == "saved" and event2["version"] == 1
+            event1 = ws1.receive_json()
+            assert event1["type"] == "saved" and event1["version"] == 1
+
+        after = ws1.receive_json()
+        assert after["type"] == "presence"
+        assert [member["id"] for member in after["clients"]] == ["c1"]
+
+    # Anonymous team viewer can join the same team+quarter room.
+    with StarletteTestClient(app) as anonymous_client:
+        with anonymous_client.websocket_connect(
+            f"/api/ws/whiteboard?kind=team&quarter=2026-Q4&client=a1&team={team_id}"
+        ) as ws:
+            presence = ws.receive_json()
+            assert presence["type"] == "presence"
+            assert presence["clients"][0]["name"].startswith("访客")

@@ -58,6 +58,10 @@ export function readStoredTeamKey(): string {
   }
 }
 
+export function getTeamRequestContext(): string {
+  return teamContext;
+}
+
 function errorFromPayload(status: number, payload: unknown): ApiError {
   const error = (payload as { error?: { code?: string; message?: string; details?: unknown } } | null)?.error;
   return new ApiError(

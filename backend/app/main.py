@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
-from fastapi import Depends, FastAPI, Query, Request
+from fastapi import Depends, FastAPI, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -120,6 +120,44 @@ def _normalise_relation(raw: dict[str, Any]) -> dict[str, Any] | None:
     }
 
 
+class WhiteboardHub:
+    """In-process WebSocket rooms for the shared planning whiteboard (R9e).
+
+    Rooms are keyed by team+quarter (``team:<ws>:<quarter>``) or by personal
+    document id (``doc:<id>``). Only element snapshots and presence are relayed;
+    persistence still goes through the versioned REST save.
+    """
+
+    def __init__(self) -> None:
+        self.rooms: dict[str, list[dict[str, Any]]] = {}
+
+    async def join(
+        self, room: str, client: dict[str, Any], websocket: Any
+    ) -> list[dict[str, Any]]:
+        members = self.rooms.setdefault(room, [])
+        members.append({"client": client, "ws": websocket})
+        return [member["client"] for member in members]
+
+    async def leave(self, room: str, client_id: str) -> list[dict[str, Any]]:
+        members = [m for m in self.rooms.get(room, []) if m["client"]["id"] != client_id]
+        if members:
+            self.rooms[room] = members
+        else:
+            self.rooms.pop(room, None)
+        return [member["client"] for member in members]
+
+    async def broadcast(
+        self, room: str, message: dict[str, Any], exclude: str | None = None
+    ) -> None:
+        for member in list(self.rooms.get(room, [])):
+            if exclude and member["client"]["id"] == exclude:
+                continue
+            try:
+                await member["ws"].send_json(message)
+            except Exception:  # noqa: BLE001 - a dying socket must not break others
+                continue
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings.from_env()
     settings.data_dir.mkdir(parents=True, exist_ok=True)
@@ -140,6 +178,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.db = db
     app.state.cipher = cipher
     app.state.refresh_jobs = RefreshJobManager()
+    app.state.whiteboard_hub = WhiteboardHub()
 
     @app.middleware("http")
     async def security_headers(request: Request, call_next):
@@ -1798,7 +1837,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"board": whiteboard_doc_public(doc, session_user_id(session))}
 
     @app.put("/api/whiteboard")
-    def put_whiteboard(
+    async def put_whiteboard(
         body: WhiteboardSave,
         session: dict[str, Any] = Depends(whiteboard_editor_session),
     ) -> dict[str, Any]:
@@ -1829,6 +1868,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 user_id,
                 user_name,
             )
+            await app.state.whiteboard_hub.broadcast(
+                f"team:{workspace_key}:{target}",
+                {
+                    "type": "saved",
+                    "doc_id": doc["id"],
+                    "version": doc["version"],
+                    "title": doc["title"],
+                    "updated_at": doc["updated_at"],
+                    "updated_by_name": doc["updated_by_name"],
+                },
+            )
             return {"board": whiteboard_doc_public(doc, user_id)}
         saved = db.save_whiteboard_doc(
             existing["id"], body.title, scene, body.base_version, user_id, user_name
@@ -1839,6 +1889,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "WHITEBOARD_VERSION_CONFLICT",
                 "白板已被其他用户更新。为避免覆盖对方修改，请先重新加载最新版本。",
             )
+        await app.state.whiteboard_hub.broadcast(
+            f"team:{workspace_key}:{target}",
+            {
+                "type": "saved",
+                "doc_id": saved["id"],
+                "version": saved["version"],
+                "title": saved["title"],
+                "updated_at": saved["updated_at"],
+                "updated_by_name": saved["updated_by_name"],
+            },
+        )
         return {"board": whiteboard_doc_public(saved, user_id)}
 
     @app.get("/api/whiteboards")
@@ -1905,7 +1966,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"board": whiteboard_doc_public(doc, session_user_id(session))}
 
     @app.put("/api/whiteboards/{doc_id}")
-    def put_whiteboard_doc(
+    async def put_whiteboard_doc(
         doc_id: str,
         body: WhiteboardSave,
         request: Request,
@@ -1924,6 +1985,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "WHITEBOARD_VERSION_CONFLICT",
                 "白板已被其他用户更新。为避免覆盖对方修改，请先重新加载最新版本。",
             )
+        await app.state.whiteboard_hub.broadcast(
+            f"doc:{doc['id']}",
+            {
+                "type": "saved",
+                "doc_id": saved["id"],
+                "version": saved["version"],
+                "title": saved["title"],
+                "updated_at": saved["updated_at"],
+                "updated_by_name": saved["updated_by_name"],
+            },
+        )
         return {"board": whiteboard_doc_public(saved, user_id)}
 
     @app.patch("/api/whiteboards/{doc_id}")
@@ -1954,6 +2026,92 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise AppError(403, "WHITEBOARD_FORBIDDEN", "只有白板创建者可以删除这张白板。")
         db.delete_whiteboard_doc(doc_id)
         return {"ok": True}
+
+    # ------------------------------------------------- whiteboard realtime (R9e)
+    def ws_session_payload(websocket: WebSocket) -> dict[str, Any] | None:
+        raw_cookie = websocket.cookies.get(COOKIE_NAME)
+        if raw_cookie:
+            row = db.get_session(hash_secret(raw_cookie))
+            if row is not None:
+                try:
+                    payload = json.loads(cipher.decrypt(row["sealed"]))
+                except (AppError, json.JSONDecodeError, TypeError):
+                    payload = None
+                if isinstance(payload, dict) and payload.get("workspace_key"):
+                    return payload
+        team_id = websocket.query_params.get("team") or ""
+        if team_id:
+            team = db.get_team(team_id)
+            if team is not None:
+                payload = team_session_payload(team)
+                payload["_shared_viewer"] = True
+                return payload
+        shared = db.get_shared_workspace()
+        if shared:
+            try:
+                payload = json.loads(cipher.decrypt(shared["sealed_token"]))
+            except (AppError, json.JSONDecodeError, TypeError):
+                payload = None
+            if isinstance(payload, dict) and payload.get("workspace_key"):
+                payload["_shared_viewer"] = True
+                return payload
+        return None
+
+    @app.websocket("/api/ws/whiteboard")
+    async def whiteboard_ws(websocket: WebSocket) -> None:
+        session = ws_session_payload(websocket)
+        if session is None:
+            await websocket.close(code=4401)
+            return
+        kind = websocket.query_params.get("kind") or "team"
+        workspace_key = str(session["workspace_key"])
+        if kind == "personal":
+            doc = db.get_whiteboard_doc(websocket.query_params.get("doc_id") or "")
+            if (
+                doc is None
+                or doc["workspace_key"] != workspace_key
+                or not personal_doc_visible(doc, session_user_id(session))
+            ):
+                await websocket.close(code=4404)
+                return
+            room = f"doc:{doc['id']}"
+        else:
+            target = validate_quarter(websocket.query_params.get("quarter")) or default_team_quarter(
+                session
+            )
+            room = f"team:{workspace_key}:{target}"
+        client_id = (
+            (websocket.query_params.get("client") or "").strip()[:64]
+            or uuid.uuid4().hex[:10]
+        )
+        if session.get("_shared_viewer"):
+            name = f"访客·{client_id[:4]}"
+        else:
+            name = session_user_name(session) or "成员"
+        client = {"id": client_id, "name": name, "color": sum(ord(ch) for ch in client_id) % 6}
+        hub: WhiteboardHub = app.state.whiteboard_hub
+        await websocket.accept()
+        presence = await hub.join(room, client, websocket)
+        await hub.broadcast(room, {"type": "presence", "clients": presence})
+        try:
+            while True:
+                data = await websocket.receive_json()
+                if not isinstance(data, dict):
+                    continue
+                if data.get("type") == "elements" and isinstance(data.get("elements"), list):
+                    await hub.broadcast(
+                        room,
+                        {"type": "elements", "elements": data["elements"], "from": client_id},
+                        exclude=client_id,
+                    )
+        except WebSocketDisconnect:
+            pass
+        except Exception:  # noqa: BLE001 - keep the room consistent on bad frames
+            pass
+        finally:
+            remaining = await hub.leave(room, client_id)
+            if remaining:
+                await hub.broadcast(room, {"type": "presence", "clients": remaining})
 
     # ------------------------------------------------------------ sprint leaves
     SPRINT_PERIOD_RE = re.compile(r"^sprint:\d{4}-\d{2}-\d{2}:\d{4}-\d{2}-\d{2}$")

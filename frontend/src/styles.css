@@ -10444,3 +10444,26 @@ a.source-ticket-chip:hover {
 .wb-chip-icon.wb-chip-danger:hover {
   color: var(--danger);
 }
+
+.wb-online {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.wb-online-chip {
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  color: #fff;
+  background: #4c77a6;
+  white-space: nowrap;
+}
+
+.wb-online-tone-0 { background: #3f7d70; }
+.wb-online-tone-1 { background: #4c77a6; }
+.wb-online-tone-2 { background: #8067a8; }
+.wb-online-tone-3 { background: #b17616; }
+.wb-online-tone-4 { background: #a85d5d; }
+.wb-online-tone-5 { background: #3d7e87; }

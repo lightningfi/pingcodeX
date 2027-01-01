@@ -36,7 +36,14 @@ import {
   Share2,
   Trash2,
 } from "lucide-react";
-import { ApiError, api, errorMessage, readStoredTeamKey, setTeamRequestContext } from "../api";
+import {
+  ApiError,
+  api,
+  errorMessage,
+  getTeamRequestContext,
+  readStoredTeamKey,
+  setTeamRequestContext,
+} from "../api";
 import { NodeInspector } from "../components/NodeInspector";
 import { useToast } from "../components/Toast";
 import { setBrandOverrideTeam } from "../teamBrand";
@@ -658,6 +665,13 @@ export default function WhiteboardPage({
   const [teamQuarter, setTeamQuarter] = useState("");
   const [boardBusy, setBoardBusy] = useState(false);
   const [exporting, setExporting] = useState<"png" | "scene" | null>(null);
+  const [clientId] = useState(() => Math.random().toString(36).slice(2, 10));
+  const [onlineMembers, setOnlineMembers] = useState<
+    { id: string; name: string; color: number }[]
+  >([]);
+  const wsRef = useRef<WebSocket | null>(null);
+  const wsSendTimerRef = useRef<number | null>(null);
+  const remoteApplyingRef = useRef(false);
   const [meta, setMeta] = useState<{
     version: number;
     updated_at: number | null;
@@ -686,6 +700,106 @@ export default function WhiteboardPage({
       .then((response) => setBrandOverrideTeam(response.team))
       .catch(() => undefined);
   }, [session.authenticated]);
+
+  // Realtime collaboration (R9e): relay element snapshots + presence in a room.
+  useEffect(() => {
+    if (!activeDoc) return;
+    const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+    const params = new URLSearchParams({ client: clientId });
+    if (activeDoc.kind === "personal" && activeDoc.id) {
+      params.set("kind", "personal");
+      params.set("doc_id", activeDoc.id);
+    } else {
+      params.set("kind", "team");
+      if (activeDoc.quarter) params.set("quarter", activeDoc.quarter);
+    }
+    const teamKey = getTeamRequestContext();
+    if (teamKey) params.set("team", teamKey);
+    let stopped = false;
+    let retryTimer: number | null = null;
+    const connect = () => {
+      if (stopped) return;
+      let socket: WebSocket;
+      try {
+        socket = new WebSocket(
+          `${proto}//${window.location.host}/api/ws/whiteboard?${params.toString()}`,
+        );
+      } catch {
+        return;
+      }
+      wsRef.current = socket;
+      socket.onmessage = (event) => {
+        let data: unknown;
+        try {
+          data = JSON.parse(String(event.data));
+        } catch {
+          return;
+        }
+        if (!data || typeof data !== "object") return;
+        const message = data as Record<string, unknown>;
+        if (message.type === "presence" && Array.isArray(message.clients)) {
+          setOnlineMembers(message.clients as { id: string; name: string; color: number }[]);
+          return;
+        }
+        if (message.type === "elements" && Array.isArray(message.elements)) {
+          const instance = apiRef.current;
+          if (!instance) return;
+          remoteApplyingRef.current = true;
+          try {
+            instance.updateScene({ elements: message.elements as ExcalidrawElement[] });
+          } catch {
+            remoteApplyingRef.current = false;
+          }
+          window.setTimeout(() => {
+            remoteApplyingRef.current = false;
+          }, 0);
+          return;
+        }
+        if (message.type === "saved" && typeof message.version === "number") {
+          const nextVersion = Number(message.version);
+          if (nextVersion > versionRef.current) versionRef.current = nextVersion;
+          setMeta((prev) => ({
+            version: Math.max(prev.version, nextVersion),
+            updated_at:
+              typeof message.updated_at === "number" ? message.updated_at : prev.updated_at,
+            updated_by_name:
+              typeof message.updated_by_name === "string"
+                ? message.updated_by_name
+                : prev.updated_by_name,
+          }));
+          if (!dirtyRef.current) setSaveState("saved");
+        }
+      };
+      socket.onclose = () => {
+        if (wsRef.current === socket) wsRef.current = null;
+        if (!stopped) retryTimer = window.setTimeout(connect, 2500);
+      };
+      socket.onerror = () => {
+        try {
+          socket.close();
+        } catch {
+          // ignore
+        }
+      };
+    };
+    connect();
+    return () => {
+      stopped = true;
+      if (retryTimer) window.clearTimeout(retryTimer);
+      if (wsSendTimerRef.current) {
+        window.clearTimeout(wsSendTimerRef.current);
+        wsSendTimerRef.current = null;
+      }
+      const socket = wsRef.current;
+      wsRef.current = null;
+      try {
+        socket?.close();
+      } catch {
+        // ignore
+      }
+      setOnlineMembers([]);
+    };
+  }, [activeDoc, clientId]);
 
   const apiRef = useRef<ExcalidrawImperativeAPI | null>(null);
   const versionRef = useRef(0);
@@ -1041,6 +1155,24 @@ export default function WhiteboardPage({
   const persistRef = useRef(persist);
   persistRef.current = persist;
 
+  const broadcastElements = useCallback((elements: readonly ExcalidrawElement[]) => {
+    const socket = wsRef.current;
+    if (!socket || socket.readyState !== WebSocket.OPEN) return;
+    if (wsSendTimerRef.current) window.clearTimeout(wsSendTimerRef.current);
+    const snapshot = elements as unknown[];
+    wsSendTimerRef.current = window.setTimeout(() => {
+      wsSendTimerRef.current = null;
+      const active = wsRef.current;
+      if (active && active.readyState === WebSocket.OPEN) {
+        try {
+          active.send(JSON.stringify({ type: "elements", elements: snapshot }));
+        } catch {
+          // ignore transient send errors
+        }
+      }
+    }, 180);
+  }, []);
+
   const handleExcalidrawChange = useCallback(
     (
       elements: readonly ExcalidrawElement[],
@@ -1087,6 +1219,10 @@ export default function WhiteboardPage({
         }
       }
 
+      if (remoteApplyingRef.current) {
+        lastSavedSceneVersionRef.current = sceneVersion;
+        return;
+      }
       if (!interactionReadyRef.current) {
         if (!awaitingFirstChangeRef.current) return;
         awaitingFirstChangeRef.current = false;
@@ -1097,9 +1233,10 @@ export default function WhiteboardPage({
       if (sceneVersion !== lastSavedSceneVersionRef.current) {
         lastSavedSceneVersionRef.current = sceneVersion;
         scheduleSave();
+        broadcastElements(elements);
       }
     },
-    [scheduleSave],
+    [broadcastElements, scheduleSave],
   );
 
   const reloadFromServer = useCallback(async () => {
@@ -1452,8 +1589,8 @@ export default function WhiteboardPage({
           <div className="plan-crumbs"><span>规划中心</span><span>/</span><strong>规划白板</strong></div>
           <h1>规划白板</h1>
           <p>
-            Excalidraw 自托管白板 · 团队按季度共享白板（全员可见可编辑）+ 个人白板 · 从 PingCode 看板缓存生成工作项卡片 ·
-            保存到本服务 SQLite，支持导出 PNG / .excalidraw · 不会写回 PingCode。
+            Excalidraw 自托管白板 · 团队按季度共享白板（全员可见可编辑、多人在线实时同步）+ 个人白板 ·
+            从 PingCode 看板缓存生成工作项卡片 · 保存到本服务 SQLite，支持导出 PNG / .excalidraw · 不会写回 PingCode。
           </p>
         </div>
         <div className="page-actions whiteboard-actions">
@@ -1575,6 +1712,22 @@ export default function WhiteboardPage({
               ? `团队共享白板 · ${teamQuarter}${teamQuarter === boardList?.current_quarter ? " · 当前季度" : ""}`
               : "正在查看个人白板"}
           </span>
+          {onlineMembers.length > 0 ? (
+            <span
+              className="wb-online"
+              data-testid="whiteboard-online-members"
+              title="当前在线成员（多人实时同步）"
+            >
+              {onlineMembers.map((member) => (
+                <span
+                  key={member.id}
+                  className={cn("wb-online-chip", `wb-online-tone-${member.color % 6}`)}
+                >
+                  {member.name}
+                </span>
+              ))}
+            </span>
+          ) : null}
         </div>
         <div className="wb-board-group wb-board-group-personal">
           <span className="wb-board-label">我的白板</span>
