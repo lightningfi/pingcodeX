@@ -10467,3 +10467,132 @@ a.source-ticket-chip:hover {
 .wb-online-tone-3 { background: #b17616; }
 .wb-online-tone-4 { background: #a85d5d; }
 .wb-online-tone-5 { background: #3d7e87; }
+
+/* ==========================================================================
+   BOARD COMPACT DENSITY (R7)
+   ========================================================================== */
+.app-content.page-wrap:has(.board-page-compact) {
+  max-width: none;
+  padding: 12px 18px 24px;
+}
+
+.board-head-compact {
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+
+.board-head-compact .board-head-title {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+}
+
+.board-head-compact h1 {
+  margin: 0;
+  font-size: 20px;
+  line-height: 1.2;
+  letter-spacing: -0.02em;
+}
+
+.board-head-compact .board-head-sub {
+  overflow: hidden;
+  font-size: 12px;
+  color: var(--muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.board-head-compact .page-actions .btn {
+  height: 30px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+
+.board-page-compact .board-toolbar {
+  margin-bottom: 6px;
+  border-radius: 10px;
+}
+
+.board-page-compact .board-toolbar .scope-bar.toolbar-main {
+  min-height: 0;
+  gap: 10px;
+  padding: 6px 12px;
+}
+
+.board-page-compact .check-bar {
+  gap: 4px 6px;
+  padding: 4px 12px;
+}
+
+.board-page-compact .owner-quick-bar {
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  padding: 4px 12px;
+}
+
+.board-page-compact .owner-quick-bar .owner-quick-hint {
+  display: none;
+}
+
+.board-page-compact .filter-bar.list-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-height: 0;
+  margin: 0 0 6px;
+  padding: 4px 0;
+}
+
+.board-page-compact .list-toolbar .search-box input {
+  height: 30px;
+  font-size: 12px;
+}
+
+.board-page-compact .list-toolbar .filter-select {
+  height: 30px;
+  font-size: 12px;
+}
+
+.board-page-compact .plan-group {
+  margin-bottom: 8px;
+  border-radius: 10px;
+}
+
+.board-page-compact .plan-group .tree-table-head {
+  min-height: 24px;
+}
+
+.board-page-compact .plan-group .tree-row,
+.board-page-compact .tree-table-body .tree-row,
+.board-page-compact .tree-row {
+  min-height: 30px;
+  padding: 2px 12px 2px 17px;
+  font-size: 12px;
+}
+
+.board-page-compact .rollup-line {
+  margin-top: 0;
+  font-size: 10px;
+  line-height: 1.25;
+}
+
+.board-page-compact .sprint-load-panel {
+  margin-bottom: 8px;
+  padding: 8px 12px;
+}
+
+.board-page-compact .sprint-load-head h2 {
+  font-size: 13px;
+}
+
+.board-page-compact .sprint-load-head p {
+  margin: 2px 0 0;
+  font-size: 11px;
+}
+
+.board-page-compact .sprint-load-card {
+  padding: 7px 10px;
+}

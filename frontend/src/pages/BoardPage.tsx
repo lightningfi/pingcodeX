@@ -144,15 +144,14 @@ function PageHead({
   onExport: () => void;
 }) {
   return (
-    <div className="page-head plan-head">
-      <div>
-        <div className="plan-crumbs">
-          <span>规划中心</span>
-          <span>/</span>
-          <strong>追溯检查</strong>
-        </div>
-        <h1>追溯检查</h1>
-        <p>季度规划检查任务问题与拆分闭环；Sprint 规划只看当前迭代承诺项的排期与成员负荷。</p>
+    <div className="page-head plan-head board-head-compact">
+      <div className="board-head-title">
+        <h1 title="规划中心 / 追溯检查 — 季度规划检查任务问题与拆分闭环；Sprint 规划只看当前迭代承诺项的排期与成员负荷。">
+          追溯检查
+        </h1>
+        <span className="board-head-sub">
+          季度看拆分闭环与追溯 · Sprint 看承诺项窗口与成员负荷
+        </span>
       </div>
       <div className="page-actions">
         {canRefresh ? (
@@ -916,7 +915,7 @@ export function BoardPage({
   const directExcludedSummary = directExcludedParts.join("、");
 
   return (
-    <div data-testid="board-page">
+    <div data-testid="board-page" className="board-page-compact">
       <PageHead
         syncing={syncing}
         exporting={exporting}
