@@ -37,15 +37,45 @@
 
 ## 3. 原生 Windows 部署（已实际验证）
 
+### 3.1 一键安装并启动（推荐）
+
+把发布包解压到可写目录后，双击项目根目录的 `start-traceboard.bat`，或在项目根目录执行：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\one-click.ps1
+```
+
+脚本会自动完成：
+
+1. 查找 64 位 Python 3.11（PATH、`py -3.11`、常见安装目录与注册表）。
+2. 找不到时，下载 python.org 官方 Python 3.11.9 安装包，校验固定 SHA256 后为当前用户静默安装到默认用户目录；不修改 PATH，不需要管理员权限。安装包地址为 `https://www.python.org/ftp/python/3.11.9/python-3.11.9-amd64.exe`。
+3. 创建或修复 `backend\.venv`，使用 `vendor\wheels-win` 与 `backend\requirements.lock` 离线安装 22 个运行时依赖，并执行 `pip check` 和导入检查。依赖健康时后续启动自动复用，不重复安装。
+4. 启动服务并等待 `/api/health` 返回 200 后打开默认浏览器。默认仅监听 `127.0.0.1:18080`；默认端口被占用且未显式传入 `-Port` 时，自动尝试后续空闲端口。
+
+除“本机完全没有 Python 3.11 时的首次官方安装包下载”外，启动流程不访问公网。常用参数：
+
+| 参数 | 用途 |
+| --- | --- |
+| `-Port 18081` | 指定端口；端口被占用时直接报错并提示占用进程 |
+| `-BindHost 0.0.0.0` | 监听所有网卡；默认 `127.0.0.1`，仅本机可访问 |
+| `-Python "C:\Python311\python.exe"` | 指定要使用的 Python 3.11 解释器 |
+| `-Offline` | 禁止任何下载；要求本机已安装 Python 3.11 且离线 wheel 完整 |
+| `-NoAutoInstallPython` | 缺少 Python 时只报错，不自动下载 |
+| `-NoBrowser` | 不自动打开浏览器，仅打印地址 |
+
+脚本失败时窗口会暂停并保留错误信息；按提示处理后重新双击即可。一键脚本只是封装 `scripts\setup-offline.ps1` 与 `scripts\run.ps1`，生产环境仍建议阅读下面的分步配置并显式设置密钥与 `ALLOW_DEMO=false`。
+
+### 3.2 分步配置与生产参数
+
 1. 把离线发布 zip `traceboard-1.0.0-offline.zip` 复制到内网主机（校验同目录 `.sha256`），解压到较短路径（如 `D:\apps\traceboard`）。压缩包不包含 `node_modules`、`.venv`、本地数据库；包含预构建前端、离线 wheels、npm 缓存 tar.gz、源码与文档。解压后在 PowerShell 执行 `Get-FileHash .\traceboard-1.0.0-offline.zip -Algorithm SHA256` 对照 `.sha256`。
-2. 安装 Python 3.11（加入 PATH 或使用 `py -3.11`）。不需要 Node.js。
+2. 准备 64 位 Python 3.11（加入 PATH、使用 `py -3.11` 或让安装脚本自动处理）。不需要 Node.js。
 3. 在项目根目录执行：
 
    ```powershell
    powershell -ExecutionPolicy Bypass -File scripts/setup-offline.ps1
    ```
 
-   脚本创建 `backend/.venv`，用 `--no-index --find-links vendor/wheels-win` 安装 `requirements.lock`，再执行 `pip check`。全程不需要网络。
+   脚本创建 `backend/.venv`，用 `--no-index --find-links vendor/wheels-win` 安装 `requirements.lock`，再执行 `pip check`。本机已有 Python 3.11 时全程不需要网络；加 `-Offline` 可强制禁止联网。
 
 4. 配置生产环境变量（PowerShell 示例；正式环境建议用服务管理器/环境变量文件）：
 
@@ -62,8 +92,11 @@
 
 5. 数据默认保存在 `<项目>\data`（使用 `SCRUM_VIEW_DATA_DIR` 可修改）。确保运行用户对数据目录有写权限；定期备份 `traceboard.sqlite3*` 与 `.session_secret`（若未显式设置 `APP_SECRET_KEY`）。
 6. 生产取消演示入口：将 `ALLOW_DEMO=false`。若需要演示/培训，可在内网隔离的测试实例单独开放。
+7. 首次打开首页只有 **Scrum Master** 入口：填入只读 PAT、校验权限，并配置默认团队的产品/研发项目/交付项目、工作项类型与交付关系来源后保存并同步。Scrum Master 登录后到顶部「团队」(`/teams`) 选择进入或 **配置数据源**，也可继续创建多个团队；每个团队的令牌、产品/项目映射、工作项类型、规划标准、交付关系来源、缓存、交付本地兼容关联与白板相互隔离。数据源中的交付关系来源可选：默认 `RND 特性关联`（读取 PingCode 标准「关联」）、`子工作项`（父子关系）、`本地手工关联`（兼容）。旧团队升级时如已有本地关联会自动补为本地模式以避免数据消失；新团队默认使用 PingCode 标准关联。进入某个团队的数据源设置页后，顶部会显示当前团队，右侧「连接信息」可单独更新该团队令牌；新团队需要独立选择项目并同步，不会继承其他团队的关联。团队成员不经过首页、也看不到团队选择，直接访问 `/board/<团队名称>` 即可匿名只读该团队看板。
+8. PAT 的“项目/产品数据读取”和 PingCode 的“个人身份读取（`access_token`）”是不同权限：`/v2/myself` 缺少身份权限时返回 403，不能单独用于首次登录或首次配置。此类数据令牌可由已登录的 Scrum Master 在团队「数据源与设置」中绑定；绑定后端即使用当前 SM 会话确认身份，并允许该令牌后续登录进入对应团队。若没有可用的旧 SM 令牌，请在 PingCode 创建 PAT 时补选个人身份/账号信息读取权限。
+9. 计划看板默认周期按准备规则选择：真实团队在当前季度结束前 30 天内默认下一季度（例如 2026 年 12 月进入 2027-Q1），其他时间默认当前季度；可在页面周期选择器手动切换。交付项目的迭代从 `GET /v2/pjm/sprints` 同步，不需要手动输入每日工时/每周工作天数；Sprint 容量固定按迭代起止日期内的周一至周五 × 8h 自动计算。季度/ Sprint 检查会提示用户故事/任务未设置迭代、与期望迭代不一致或没有匹配迭代窗口，并给出期望迭代及窗口日期。升级后重新同步一次团队数据以填充迭代缓存。
 
-> 若未设置 `APP_SECRET_KEY`，服务会在数据目录生成 `.session_secret`，重启后会话仍可用。但生产必须通过环境变量设置并妥善保护密钥，避免数据目录泄露导致会话风险。
+> 若未设置 `APP_SECRET_KEY`，服务会在数据目录生成 `.session_secret`，重启后会话和共享工作区令牌仍可用。但生产必须通过环境变量设置并妥善保护密钥，避免数据目录泄露导致会话与共享 PAT 风险。
 
 ## 4. 原生 Linux 部署
 
@@ -132,7 +165,7 @@ curl -fsSI http://127.0.0.1:8000/ | head
 ### 6.1 在可联网构建机制作镜像（推荐，最稳）
 
 ```bash
-cd scrum-view
+cd pingcodeX
 docker build -f Dockerfile -t traceboard:1.0.0 .
 docker save traceboard:1.0.0 | gzip > traceboard-1.0.0.tar.gz
 ```

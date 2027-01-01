@@ -25,6 +25,11 @@ if str(BACKEND_ROOT) not in sys.path:
 from app.demo_data import build_demo  # noqa: E402
 
 TOKEN = "pc-test-token"
+EXTRA_TOKENS = {
+    item.strip()
+    for item in os.environ.get("MOCK_PINGCODE_EXTRA_TOKENS", "").split(",")
+    if item.strip()
+}
 DATA = build_demo(datetime.now(ZoneInfo("Asia/Shanghai")).date())
 app = FastAPI(title="Mock PingCode Open API v2")
 _TEST_DELAY_MS = int(os.environ.get("MOCK_PINGCODE_DELAY_MS", "0"))
@@ -47,7 +52,9 @@ def set_test_delay(ms: int = Query(ge=0, le=5000)) -> dict[str, int]:
 
 
 def _authorized(authorization: str | None) -> bool:
-    return authorization == f"Bearer {TOKEN}"
+    if not authorization or not authorization.startswith("Bearer "):
+        return False
+    return authorization.removeprefix("Bearer ") in {TOKEN, *EXTRA_TOKENS}
 
 
 def _unauthorized() -> JSONResponse:
@@ -136,6 +143,31 @@ def workitems(
     return _paged(values, page_index, page_size, cap=17)
 
 
+@app.get("/v2/pjm/sprints")
+def project_sprints(
+    project_id: str,
+    authorization: str | None = Header(default=None),
+    page_index: int = Query(default=0, ge=0),
+    page_size: int = Query(default=30, ge=1, le=100),
+) -> Any:
+    if not _authorized(authorization):
+        return _unauthorized()
+    seen: set[str] = set()
+    values: list[dict[str, Any]] = []
+    for item in DATA["workitems"]:
+        if item["project"]["id"] != project_id:
+            continue
+        sprint = item.get("sprint")
+        if not isinstance(sprint, dict) or not sprint.get("id"):
+            continue
+        sprint_id = str(sprint["id"])
+        if sprint_id in seen:
+            continue
+        seen.add(sprint_id)
+        values.append({**sprint, "project": item["project"]})
+    return _paged(values, page_index, page_size, cap=2)
+
+
 @app.get("/v2/ship/products")
 def ship_products(
     authorization: str | None = Header(default=None),
@@ -222,6 +254,30 @@ def relations(
                 "target": {"id": other_id},
             }
         )
+    return _paged(rows, page_index, page_size, cap=2)
+
+
+@app.get("/v1/project/work_items/{workitem_id}/relations")
+def workitem_relations(
+    workitem_id: str,
+    authorization: str | None = Header(default=None),
+    relation_type: str | None = Query(default=None),
+    page_index: int = Query(default=0, ge=0),
+    page_size: int = Query(default=30, ge=1, le=100),
+) -> Any:
+    if not _authorized(authorization):
+        return _unauthorized()
+    if relation_type not in {None, "relate"}:
+        return _paged([], page_index, page_size, cap=2)
+    rows = [
+        {
+            "id": f"mock-rel-{feature_id}-{story_id}",
+            "relation_type": "relate",
+            "target_work_item": {"id": story_id},
+        }
+        for feature_id, story_id in DATA["links"]
+        if feature_id == workitem_id
+    ]
     return _paged(rows, page_index, page_size, cap=2)
 
 

@@ -8,20 +8,37 @@ import {
   type ErrorInfo,
   type ReactNode,
 } from "react";
-import { Navigate, Route, Routes, useLocation } from "react-router-dom";
-import { RefreshCw } from "lucide-react";
+import { Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { api, setCsrfToken } from "./api";
-import { AppShell } from "./components/AppShell";
+import { AppShell, type WorkspaceRole } from "./components/AppShell";
 import { RefreshSyncProvider, useRefreshSync } from "./components/RefreshSync";
 import { BrandGlyph } from "./components/Brand";
 import { BoardPage } from "./pages/BoardPage";
 import { LinksPage } from "./pages/LinksPage";
-import { LoginPage } from "./pages/LoginPage";
+import { RoleEntryPage } from "./pages/RoleEntryPage";
 import { SettingsPage } from "./pages/SettingsPage";
+import { SetupPage } from "./pages/SetupPage";
 import { TeamPlanPage } from "./pages/TeamPlanPage";
-import type { AnonymousSession, AuthSession, SessionInfo } from "./types";
+import { TeamsPage } from "./pages/TeamsPage";
+import type {
+  AnonymousSession,
+  AuthSession,
+  SessionInfo,
+  SharedWorkspaceInfo,
+} from "./types";
 
 const WhiteboardPage = lazy(() => import("./pages/WhiteboardPage"));
+
+const EMPTY_SHARED: SharedWorkspaceInfo = {
+  available: false,
+  configured: false,
+  has_settings: false,
+  synced_at: null,
+  synced_items: 0,
+  base_url: null,
+  configured_by_name: "",
+  configured_at: null,
+};
 
 class AppErrorBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
   state = { failed: false };
@@ -63,7 +80,7 @@ function BootScreen() {
         <BrandGlyph size={46} />
       </span>
       <strong>Traceboard</strong>
-      <small>正在检查会话…</small>
+      <small>正在读取团队工作区…</small>
     </div>
   );
 }
@@ -72,10 +89,12 @@ function WorkspaceRoutes({
   session,
   onSessionRefresh,
   onSessionExpired,
+  onAuthenticated,
 }: {
   session: AuthSession;
   onSessionRefresh: () => Promise<void>;
   onSessionExpired: (message: string) => void;
+  onAuthenticated: (session: AuthSession) => void;
 }) {
   const { dataRevision } = useRefreshSync();
   return (
@@ -88,6 +107,20 @@ function WorkspaceRoutes({
             onSessionRefresh={onSessionRefresh}
             onSessionExpired={onSessionExpired}
             dataRevision={dataRevision}
+            readOnly={!session.can_manage && !session.demo}
+          />
+        }
+      />
+      <Route
+        path="/developer"
+        element={
+          <TeamPlanPage
+            session={session}
+            onSessionRefresh={onSessionRefresh}
+            onSessionExpired={onSessionExpired}
+            dataRevision={dataRevision}
+            developerMode
+            readOnly
           />
         }
       />
@@ -99,9 +132,34 @@ function WorkspaceRoutes({
             onSessionRefresh={onSessionRefresh}
             onSessionExpired={onSessionExpired}
             dataRevision={dataRevision}
+            readOnly={!session.can_manage && !session.demo}
           />
         }
       />
+      <Route
+        path="/board/:projectKey"
+        element={
+          <BoardPage
+            session={session}
+            onSessionRefresh={onSessionRefresh}
+            onSessionExpired={onSessionExpired}
+            dataRevision={dataRevision}
+            readOnly
+          />
+        }
+      />
+      <Route
+        path="/teams"
+        element={
+          <TeamsPage
+            session={session}
+            onSessionRefresh={onSessionRefresh}
+            onSessionExpired={onSessionExpired}
+            onAuthenticated={onAuthenticated}
+          />
+        }
+      />
+      <Route path="/boards" element={<Navigate to="/teams" replace />} />
       <Route
         path="/links"
         element={
@@ -140,7 +198,8 @@ function WorkspaceRoutes({
           />
         }
       />
-      <Route path="*" element={<Navigate to="/board" replace />} />
+      <Route path="/setup" element={<Navigate to="/settings" replace />} />
+      <Route path="*" element={<Navigate to="/team" replace />} />
     </Routes>
   );
 }
@@ -150,29 +209,56 @@ function AuthenticatedApp({
   onLogout,
   onSessionRefresh,
   onSessionExpired,
+  onAuthenticated,
 }: {
   session: AuthSession;
   onLogout: () => Promise<void>;
   onSessionRefresh: () => Promise<void>;
   onSessionExpired: (message: string) => void;
+  onAuthenticated: (session: AuthSession) => void;
 }) {
   const location = useLocation();
-  const workspaceKey = session.demo ? "demo" : `pc:${session.base_url}`;
-  const mustConfigure = !session.workspace.has_settings && location.pathname !== "/settings";
+  const workspaceKey = session.demo
+    ? "demo"
+    : session.active_team
+      ? `team:${session.active_team.id}`
+      : `pc:${session.base_url}`;
+  const role: WorkspaceRole = location.pathname === "/developer" ? "developer" : "scrum_master";
+  const canManage = session.demo || session.can_manage;
+  const directBoardView = location.pathname.startsWith("/board/");
+  const readOnly = role === "developer" || !canManage || directBoardView;
+  const mustChooseTeam = !session.demo && !session.active_team;
+  const mustConfigure =
+    !directBoardView &&
+    !session.workspace.has_settings &&
+    location.pathname !== "/settings" &&
+    location.pathname !== "/teams";
+  const managementPath = ["/whiteboard", "/links", "/settings", "/teams"].includes(location.pathname);
   return (
     <RefreshSyncProvider
       workspaceKey={workspaceKey}
       onSessionRefresh={onSessionRefresh}
       onSessionExpired={onSessionExpired}
+      canRefresh={!readOnly}
     >
-      <AppShell session={session} onLogout={onLogout}>
-        {mustConfigure ? (
+      <AppShell
+        session={session}
+        role={role}
+        readOnly={readOnly}
+        onLogout={onLogout}
+      >
+        {mustChooseTeam && location.pathname !== "/teams" ? (
+          <Navigate to="/teams" replace />
+        ) : mustConfigure ? (
           <Navigate to="/settings" replace />
+        ) : !canManage && managementPath ? (
+          <Navigate to="/team" replace />
         ) : (
           <WorkspaceRoutes
             session={session}
             onSessionRefresh={onSessionRefresh}
             onSessionExpired={onSessionExpired}
+            onAuthenticated={onAuthenticated}
           />
         )}
       </AppShell>
@@ -180,7 +266,115 @@ function AuthenticatedApp({
   );
 }
 
+function SharedViewerRoutes({
+  session,
+  role,
+  onSessionRefresh,
+  onSessionExpired,
+}: {
+  session: AnonymousSession;
+  role: WorkspaceRole;
+  onSessionRefresh: () => Promise<void>;
+  onSessionExpired: (message: string) => void;
+}) {
+  const { dataRevision } = useRefreshSync();
+  if (role === "developer") {
+    return (
+      <Routes>
+        <Route
+          path="/developer"
+          element={
+            <TeamPlanPage
+              session={session}
+              onSessionRefresh={onSessionRefresh}
+              onSessionExpired={onSessionExpired}
+              dataRevision={dataRevision}
+              developerMode
+              readOnly
+            />
+          }
+        />
+        <Route path="*" element={<Navigate to="/developer" replace />} />
+      </Routes>
+    );
+  }
+  return (
+    <Routes>
+      <Route
+        path="/team"
+        element={
+          <TeamPlanPage
+            session={session}
+            onSessionRefresh={onSessionRefresh}
+            onSessionExpired={onSessionExpired}
+            dataRevision={dataRevision}
+            readOnly
+          />
+        }
+      />
+      <Route
+        path="/board"
+        element={
+          <BoardPage
+            session={session}
+            onSessionRefresh={onSessionRefresh}
+            onSessionExpired={onSessionExpired}
+            dataRevision={dataRevision}
+            readOnly
+          />
+        }
+      />
+      <Route
+        path="/board/:projectKey"
+        element={
+          <BoardPage
+            session={session}
+            onSessionRefresh={onSessionRefresh}
+            onSessionExpired={onSessionExpired}
+            dataRevision={dataRevision}
+            readOnly
+          />
+        }
+      />
+      <Route path="*" element={<Navigate to="/team" replace />} />
+    </Routes>
+  );
+}
+
+function SharedViewerApp({
+  session,
+  role,
+  onSessionRefresh,
+  onSessionExpired,
+}: {
+  session: AnonymousSession;
+  role: WorkspaceRole;
+  onSessionRefresh: () => Promise<void>;
+  onSessionExpired: (message: string) => void;
+}) {
+  const workspaceKey = `shared:${session.shared.base_url || "workspace"}`;
+  return (
+    <RefreshSyncProvider
+      workspaceKey={workspaceKey}
+      onSessionRefresh={onSessionRefresh}
+      onSessionExpired={onSessionExpired}
+      canRefresh={false}
+    >
+      <AppShell session={session} role={role} readOnly>
+        <SharedViewerRoutes
+          session={session}
+          role={role}
+          onSessionRefresh={onSessionRefresh}
+          onSessionExpired={onSessionExpired}
+        />
+      </AppShell>
+    </RefreshSyncProvider>
+  );
+}
+
 export default function App() {
+  const location = useLocation();
+  const navigate = useNavigate();
   const [session, setSession] = useState<SessionInfo | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -200,8 +394,9 @@ export default function App() {
             authenticated: false,
             allow_demo: true,
             default_base_url: "https://open.pingcode.com",
+            shared: EMPTY_SHARED,
           });
-          setNotice("无法读取登录会话，请确认后端服务已启动。");
+          setNotice("无法读取团队工作区，请确认后端服务已启动。");
         }
       });
     return () => {
@@ -211,32 +406,36 @@ export default function App() {
 
   const handleAuthenticated = useCallback((next: AuthSession) => {
     setNotice(null);
+    setCsrfToken(next.csrf_token);
     setSession(next);
   }, []);
 
   const refreshSession = useCallback(async () => {
     const next = await api.session();
-    if (next.authenticated) {
-      setCsrfToken(next.csrf_token);
-      setSession(next);
-    }
+    setCsrfToken(next.authenticated ? next.csrf_token : "");
+    setSession(next);
   }, []);
 
   const handleSessionExpired = useCallback((message: string) => {
     setCsrfToken("");
-    setSession((current) => {
-      const anonymous: AnonymousSession = {
-        authenticated: false,
-        allow_demo: current?.allow_demo ?? true,
-        default_base_url:
-          current?.authenticated && !current.demo
-            ? current.base_url
-            : current && !current.authenticated
-              ? current.default_base_url
-              : "https://open.pingcode.com",
-      };
-      return anonymous;
-    });
+    void api
+      .session()
+      .then((next) => {
+        setCsrfToken(next.authenticated ? next.csrf_token : "");
+        setSession(next);
+      })
+      .catch(() => {
+        setSession((current) => {
+          if (!current || !current.authenticated) return current;
+          const anonymous: AnonymousSession = {
+            authenticated: false,
+            allow_demo: current.allow_demo,
+            default_base_url: current.demo ? "https://open.pingcode.com" : current.base_url,
+            shared: current.shared,
+          };
+          return anonymous;
+        });
+      });
     setNotice(message || "会话已过期，请重新登录。");
   }, []);
 
@@ -250,40 +449,91 @@ export default function App() {
       );
     } finally {
       setCsrfToken("");
-      setSession((current) => {
-        if (current && current.authenticated) {
-          return {
-            authenticated: false,
-            allow_demo: current.allow_demo,
-            default_base_url: current.demo ? "https://open.pingcode.com" : current.base_url,
-          };
-        }
-        return current;
-      });
+      try {
+        const next = await api.session();
+        setSession(next);
+      } catch {
+        setSession((current) => {
+          if (current && current.authenticated) {
+            return {
+              authenticated: false,
+              allow_demo: current.allow_demo,
+              default_base_url: current.demo ? "https://open.pingcode.com" : current.base_url,
+              shared: current.shared,
+            };
+          }
+          return current;
+        });
+      }
+      navigate("/enter", { replace: true });
     }
-  }, []);
+  }, [navigate]);
 
   if (!session) return <BootScreen />;
 
-  if (!session.authenticated) {
-    const anonymous: AnonymousSession = session;
+  const isRoleEntry = location.pathname === "/" || location.pathname === "/enter";
+  if (isRoleEntry) {
     return (
-      <LoginPage
-        session={anonymous}
-        onAuthenticated={handleAuthenticated}
+      <RoleEntryPage
+        session={session}
         notice={notice}
+        onAuthenticated={handleAuthenticated}
+        onLogout={session.authenticated ? handleLogout : undefined}
       />
     );
   }
 
-  return (
-    <AuthenticatedApp
-      session={session}
-      onLogout={handleLogout}
-      onSessionRefresh={refreshSession}
-      onSessionExpired={handleSessionExpired}
-    />
-  );
+  if (session.authenticated) {
+    return (
+      <AuthenticatedApp
+        session={session}
+        onLogout={handleLogout}
+        onSessionRefresh={refreshSession}
+        onSessionExpired={handleSessionExpired}
+        onAuthenticated={handleAuthenticated}
+      />
+    );
+  }
+
+  const sharedReady = session.shared.configured;
+  if (location.pathname === "/setup") {
+    return (
+      <SetupPage
+        session={session}
+        notice={notice}
+        onAuthenticated={handleAuthenticated}
+      />
+    );
+  }
+  if (sharedReady && location.pathname === "/developer") {
+    return (
+      <SharedViewerApp
+        session={session}
+        role="developer"
+        onSessionRefresh={refreshSession}
+        onSessionExpired={handleSessionExpired}
+      />
+    );
+  }
+  if (
+    sharedReady &&
+    (location.pathname === "/team" ||
+      location.pathname === "/board" ||
+      location.pathname.startsWith("/board/"))
+  ) {
+    return (
+      <SharedViewerApp
+        session={session}
+        role="scrum_master"
+        onSessionRefresh={refreshSession}
+        onSessionExpired={handleSessionExpired}
+      />
+    );
+  }
+  if (location.pathname === "/settings") {
+    return <Navigate to="/setup?reauth=1" replace />;
+  }
+  return <Navigate to="/enter" replace />;
 }
 
 export function AppRoot() {

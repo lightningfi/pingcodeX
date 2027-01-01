@@ -21,6 +21,7 @@ interface RefreshSyncContextValue {
   active: SyncJob | null;
   last: SyncJob | null;
   starting: boolean;
+  canRefresh: boolean;
   dataRevision: number;
   startRefresh: () => Promise<SyncJob | null>;
   startRefreshAndWait: () => Promise<SyncJob | null>;
@@ -46,11 +47,13 @@ export function RefreshSyncProvider({
   workspaceKey,
   onSessionRefresh,
   onSessionExpired,
+  canRefresh = true,
   children,
 }: {
   workspaceKey: string;
   onSessionRefresh: () => Promise<void>;
   onSessionExpired: (message: string) => void;
+  canRefresh?: boolean;
   children: ReactNode;
 }) {
   const { notify } = useToast();
@@ -149,6 +152,7 @@ export function RefreshSyncProvider({
   }, [workspaceKey, pollStatusOnce]);
 
   const startRefresh = useCallback(async (): Promise<SyncJob | null> => {
+    if (!canRefresh) return null;
     if (startingRef.current) return null;
     startingRef.current = true;
     setStarting(true);
@@ -172,7 +176,7 @@ export function RefreshSyncProvider({
       startingRef.current = false;
       setStarting(false);
     }
-  }, [notify, onSessionExpired, pollStatusOnce]);
+  }, [canRefresh, notify, onSessionExpired, pollStatusOnce]);
 
   const startRefreshAndWait = useCallback(async (): Promise<SyncJob | null> => {
     const startedJob = await startRefresh();
@@ -203,11 +207,12 @@ export function RefreshSyncProvider({
       active,
       last,
       starting,
+      canRefresh,
       dataRevision,
       startRefresh,
       startRefreshAndWait,
     }),
-    [active, last, starting, dataRevision, startRefresh, startRefreshAndWait],
+    [active, last, starting, canRefresh, dataRevision, startRefresh, startRefreshAndWait],
   );
 
   return <RefreshSyncContext.Provider value={value}>{children}</RefreshSyncContext.Provider>;

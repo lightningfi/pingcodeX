@@ -8,7 +8,7 @@ import pytest
 
 from app.demo_data import build_demo
 from app.errors import AppError
-from app.planning import build_board, flatten_nodes
+from app.planning import build_board, flatten_nodes, preferred_quarter_id
 
 TZ = ZoneInfo("Asia/Shanghai")
 Q1_START = date(2026, 1, 1)
@@ -18,6 +18,7 @@ SETTINGS = {
     "parent_project_id": "p1",
     "requirement_type_ids": ["req"],
     "feature_type_ids": ["feat"],
+    "delivery_mode": "local",
     "child_projects": [
         {
             "project_id": "c1",
@@ -98,6 +99,26 @@ def link(feature_id: str, story_id: str) -> dict:
     return {"feature_id": feature_id, "story_id": story_id}
 
 
+def sprint_row(
+    project_key: str,
+    sprint_id: str,
+    name: str,
+    start: date,
+    due: date,
+) -> dict:
+    return {
+        "project_id": PROJECTS[project_key]["id"],
+        "sprint_id": sprint_id,
+        "payload": {
+            "id": sprint_id,
+            "name": name,
+            "start": day(start),
+            "due": day(due),
+            "status": "pending",
+        },
+    }
+
+
 def board(items, links=(), *, view="quarter", period="2026-Q1", today=TODAY, settings=None):
     return build_board(
         items,
@@ -113,6 +134,81 @@ def board(items, links=(), *, view="quarter", period="2026-Q1", today=TODAY, set
 
 def rules(result) -> Counter:
     return Counter(issue["rule"] for issue in result["issues"])
+
+
+def test_preferred_quarter_uses_the_preparation_window():
+    assert preferred_quarter_id(date(2026, 11, 30)) == "2026-Q4"
+    assert preferred_quarter_id(date(2026, 12, 1)) == "2027-Q1"
+    assert preferred_quarter_id(date(2026, 12, 26)) == "2027-Q1"
+    assert preferred_quarter_id(date(2027, 1, 1)) == "2027-Q1"
+    assert preferred_quarter_id(date(2027, 2, 28)) == "2027-Q1"
+    assert preferred_quarter_id(date(2027, 3, 1)) == "2027-Q2"
+
+
+def test_iteration_checks_name_expected_sprint_for_stories_and_tasks():
+    sprint_a = (offset(10), offset(20))
+    sprint_b = (offset(21), offset(31))
+    items = [
+        item("r", "p1", "req", start=offset(1), due=offset(90)),
+        item("f", "p1", "feat", start=offset(2), due=offset(80), parent="r"),
+        item(
+            "s",
+            "c1",
+            "story",
+            start=offset(22),
+            due=offset(25),
+            sprint=("sp-a", *sprint_a),
+        ),
+        item("t2", "c1", "task", start=offset(23), due=offset(24), parent="s"),
+        item(
+            "t3",
+            "c1",
+            "task",
+            start=offset(23),
+            due=offset(24),
+            parent="s",
+            sprint=("sp-a", *sprint_a),
+        ),
+        item(
+            "t4",
+            "c1",
+            "task",
+            start=offset(23),
+            due=offset(24),
+            parent="s",
+            sprint=("sp-b", *sprint_b),
+        ),
+    ]
+    sprints = [
+        sprint_row("c1", "sp-a", "Sprint A", offset(10), offset(20)),
+        sprint_row("c1", "sp-b", "Sprint B", offset(21), offset(31)),
+    ]
+    result = build_board(
+        items,
+        [link("f", "s")],
+        SETTINGS,
+        "quarter",
+        "2026-Q1",
+        timezone_name="Asia/Shanghai",
+        today=TODAY,
+        project_sprints=sprints,
+    )
+
+    issues = {
+        (issue["workitem_id"], issue["rule"]): issue
+        for issue in result["issues"]
+        if issue["category"] == "iteration"
+    }
+    assert set(issues) == {
+        ("s", "SPRINT_ASSIGNMENT_MISMATCH"),
+        ("t2", "SPRINT_NOT_ASSIGNED"),
+        ("t3", "SPRINT_ASSIGNMENT_MISMATCH"),
+    }
+    for issue in issues.values():
+        assert "期望迭代" in issue["message"]
+        assert "Sprint B" in issue["message"]
+    assert result["summary"]["issue_counts"]["iteration"] == 3
+    assert result["summary"]["affected_items"]["iteration"] == 3
 
 
 def test_valid_chain_has_no_findings_and_expected_structure():
@@ -146,6 +242,31 @@ def test_valid_chain_has_no_findings_and_expected_structure():
     assert result["scope"]["period_id"] == "2026-Q1"
     assert [person["name"] for person in result["people"]] == ["User u1"]
     assert {project["role"] for project in result["projects"]} == {"parent", "child"}
+
+
+def test_parent_delivery_mode_uses_cross_project_child_workitem_relation():
+    items = [
+        item("r", "p1", "req", start=offset(1), due=offset(90)),
+        item("f", "p1", "feat", start=offset(5), due=offset(80), parent="r"),
+        item("s", "c1", "story", start=offset(10), due=offset(70), parent="f"),
+        item("t", "c1", "task", start=offset(15), due=offset(30), parent="s"),
+    ]
+    settings = {**SETTINGS, "delivery_mode": "parent"}
+    result = build_board(
+        items,
+        [],
+        settings,
+        "quarter",
+        "2026-Q1",
+        timezone_name="Asia/Shanghai",
+        today=TODAY,
+    )
+
+    assert result["delivery_mode"] == "parent"
+    feature = result["requirements"][0]["children"][0]
+    assert [child["key"] for child in feature["children"]] == ["KEY-S"]
+    assert feature["children"][0]["children"][0]["key"] == "KEY-T"
+    assert result["summary"]["traceability"]["stories_unlinked"] == 0
 
 
 def test_parent_child_containment_and_due_before_start():
@@ -433,6 +554,7 @@ SHIP_SETTINGS = {
     "parent_project_id": "p1",
     "requirement_type_ids": [],
     "feature_type_ids": ["feat"],
+    "delivery_mode": "local",
     "child_projects": [
         {"project_id": "c1", "story_type_ids": ["story"], "task_type_ids": ["task"]}
     ],
@@ -594,6 +716,7 @@ def test_demo_dataset_snapshot():
         "estimate": 2,
         "traceability": 6,
         "delivery": 6,
+        "iteration": 0,
         "error": 17,
         "warning": 9,
     }
@@ -665,6 +788,7 @@ def test_demo_dataset_snapshot():
         "estimate": 1,
         "traceability": 3,
         "delivery": 0,
+        "iteration": 0,
         "error": 4,
         "warning": 3,
     }
@@ -810,32 +934,25 @@ def test_sprint_commitment_scope_window_checks_and_capacity_standards():
     assert [person["id"] for person in load["people"]] == ["u1", "u2"]
     assert load["standards"]["capacity_hours_per_day"] == 8.0
     assert load["standards"]["capacity_workdays_per_week"] == 5
+    assert load["standards"]["capacity_source"] == "iteration"
     assert load["standards"]["capacity_near_percent"] == 90
     assert load["standards"]["capacity_over_percent"] == 100
 
-    # Every standard is configurable: a 6h day shrinks capacity to 60h -> both over.
-    short_day = board(
+    # Legacy manual capacity fields are ignored: workdays and hours always come
+    # from the iteration window (Mon-Fri, 8h/day).
+    ignored_manual_values = board(
         items,
         [link("f", "s")],
         view="sprint",
         period=period,
-        settings={**SETTINGS, "capacity_hours_per_day": 6},
+        settings={
+            **SETTINGS,
+            "capacity_hours_per_day": 6,
+            "capacity_workdays_per_week": 6,
+        },
     )
-    short_people = {person["id"]: person for person in short_day["sprint_load"]["people"]}
-    assert short_day["sprint_load"]["capacity_hours"] == 60.0
-    assert short_people["u1"]["status"] == "over"
-    assert short_people["u2"]["status"] == "over"
-    # A 6-day week includes Saturday within this window (13 workdays -> 104h).
-    six_day_week = board(
-        items,
-        [link("f", "s")],
-        view="sprint",
-        period=period,
-        settings={**SETTINGS, "capacity_workdays_per_week": 6},
-    )
-    assert six_day_week["sprint_load"]["workdays"] == 13
-    assert six_day_week["sprint_load"]["capacity_hours"] == 104.0
-    assert all(person["status"] == "ok" for person in six_day_week["sprint_load"]["people"])
+    assert ignored_manual_values["sprint_load"]["workdays"] == 10
+    assert ignored_manual_values["sprint_load"]["capacity_hours"] == 80.0
     # Raising the near/over thresholds changes their classifications.
     strict = board(
         items,

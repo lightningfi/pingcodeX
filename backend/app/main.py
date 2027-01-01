@@ -9,6 +9,7 @@ import json
 import logging
 import re
 import time
+import uuid
 from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
@@ -26,7 +27,16 @@ from .config import Settings
 from .db import Database
 from .demo_data import DEMO_WORKSPACE, demo_user, seed_demo
 from .errors import AppError, UpstreamError
-from .models import LinkCreate, SessionCreate, WhiteboardSave, WorkspaceSettings
+from .models import (
+    LinkCreate,
+    SessionCreate,
+    TeamCreate,
+    TeamCredentialUpdate,
+    TeamSwitch,
+    WhiteboardSave,
+    WorkspaceSettings,
+    normalise_team_key,
+)
 from .pingcode import PingCodeClient
 from .planning import (
     build_board,
@@ -104,6 +114,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings.from_env()
     settings.data_dir.mkdir(parents=True, exist_ok=True)
     db = Database(settings.data_dir / "traceboard.sqlite3")
+    db.migrate_delivery_modes()
     cipher = TokenCipher(settings.data_dir, settings.app_secret)
     session_ttl_seconds = max(1, settings.session_ttl_hours) * 3600
 
@@ -197,6 +208,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise AppError(401, "SESSION_INVALID", "会话数据无效，请重新登录。")
         return token_hash, payload
 
+    def optional_cookie_session(request: Request) -> dict[str, Any] | None:
+        """Return a valid cookie session, or None for anonymous/invalid cookies."""
+
+        raw = request.cookies.get(COOKIE_NAME)
+        if not raw:
+            return None
+        token_hash = hash_secret(raw)
+        record = db.get_session(token_hash)
+        if not record:
+            return None
+        try:
+            payload = json.loads(cipher.decrypt(record["sealed"]))
+        except (AppError, json.JSONDecodeError, TypeError):
+            db.delete_session(token_hash)
+            return None
+        if not isinstance(payload, dict):
+            db.delete_session(token_hash)
+            return None
+        return payload
+
     def current_session(request: Request) -> dict[str, Any]:
         _, payload = read_session(request)
         if request.method not in {"GET", "HEAD", "OPTIONS"}:
@@ -212,11 +243,178 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         except AppError:
             return settings.pingcode_base_url
 
+    def shared_workspace_info() -> dict[str, Any]:
+        shared = db.get_shared_workspace()
+        if not shared:
+            return {
+                "available": False,
+                "configured": False,
+                "has_settings": False,
+                "synced_at": None,
+                "synced_items": 0,
+                "base_url": None,
+                "configured_by_name": "",
+                "configured_at": None,
+            }
+        meta = db.workspace_meta(shared["workspace_key"])
+        return {
+            "available": True,
+            "configured": bool(meta.get("has_settings") and meta.get("synced_at")),
+            "has_settings": bool(meta.get("has_settings")),
+            "synced_at": meta.get("synced_at"),
+            "synced_items": meta.get("synced_items") or 0,
+            "base_url": shared.get("base_url"),
+            "configured_by_name": shared.get("configured_by_name") or "",
+            "configured_at": shared.get("updated_at"),
+        }
+
+    def can_manage_shared(payload: dict[str, Any]) -> bool:
+        if payload.get("demo"):
+            return True
+        shared = db.get_shared_workspace()
+        if not shared or not shared.get("configured_by_id"):
+            return True
+        user = payload.get("user") if isinstance(payload.get("user"), dict) else {}
+        return str(user.get("id") or "") == str(shared.get("configured_by_id") or "")
+
+    def team_public(team: dict[str, Any]) -> dict[str, Any]:
+        meta = db.workspace_meta(team["workspace_key"])
+        projects: list[dict[str, Any]] = []
+        raw_settings = db.get_settings(team["workspace_key"])
+        if raw_settings:
+            try:
+                cfg = WorkspaceSettings.model_validate(raw_settings)
+            except ValidationError:
+                cfg = None
+            if cfg is not None:
+                catalog = {
+                    str(project["id"]): project
+                    for project in db.get_catalog(team["workspace_key"])
+                }
+                for project_id, role in [
+                    (cfg.parent_project_id, "研发项目"),
+                    *[(child.project_id, "交付项目") for child in cfg.child_projects],
+                ]:
+                    project = catalog.get(project_id) or {}
+                    projects.append(
+                        {
+                            "id": project_id,
+                            "name": str(project.get("name") or project_id),
+                            "identifier": str(project.get("identifier") or ""),
+                            "role": role,
+                        }
+                    )
+        return {
+            "id": team["id"],
+            "name": team["name"],
+            "description": team["description"],
+            "base_url": team["base_url"],
+            "configured": bool(meta.get("has_settings") and meta.get("synced_at")),
+            "has_settings": bool(meta.get("has_settings")),
+            "synced_at": meta.get("synced_at"),
+            "synced_items": meta.get("synced_items") or 0,
+            "projects": projects,
+            "created_by_name": team["configured_by_name"],
+            "created_at": team["created_at"],
+            "updated_at": team["updated_at"],
+        }
+
+    def team_session_payload(team: dict[str, Any]) -> dict[str, Any]:
+        try:
+            payload = json.loads(cipher.decrypt(team["sealed_token"]))
+        except (AppError, json.JSONDecodeError, TypeError) as exc:
+            raise AppError(
+                401,
+                "TEAM_TOKEN_INVALID",
+                "团队凭据已不可用，请 Scrum Master 重新登录并更新令牌。",
+            ) from exc
+        if not isinstance(payload, dict) or not payload.get("token"):
+            raise AppError(
+                401,
+                "TEAM_TOKEN_INVALID",
+                "团队凭据无效，请 Scrum Master 重新完成团队配置。",
+            )
+        payload["workspace_key"] = team["workspace_key"]
+        payload["base_url"] = team["base_url"]
+        payload["active_team_id"] = team["id"]
+        return payload
+
+    def find_team_by_token(token: str, base_url: str) -> dict[str, Any] | None:
+        """Find a team whose encrypted credential was explicitly bound to this PAT."""
+
+        for candidate in db.list_teams():
+            if candidate.get("base_url") != base_url:
+                continue
+            try:
+                payload = json.loads(cipher.decrypt(candidate["sealed_token"]))
+            except (AppError, json.JSONDecodeError, TypeError):
+                continue
+            stored_token = str(payload.get("token") or "") if isinstance(payload, dict) else ""
+            if stored_token and hmac.compare_digest(stored_token, token):
+                return candidate
+        return None
+
+    def team_owner_user(team: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
+        stored = payload.get("user") if isinstance(payload.get("user"), dict) else {}
+        if stored.get("id"):
+            return stored
+        return {
+            "id": str(team.get("configured_by_id") or ""),
+            "name": str(team.get("configured_by_name") or "PingCode 用户"),
+            "username": "",
+            "email": None,
+        }
+
+    def ensure_legacy_team() -> dict[str, Any] | None:
+        """Expose a pre-team shared workspace as a regular team exactly once."""
+
+        shared = db.get_shared_workspace()
+        if not shared:
+            return None
+        existing = db.get_team_by_workspace(shared["workspace_key"])
+        if existing:
+            return existing
+        base_name = "默认团队"
+        name = base_name
+        suffix = 2
+        while db.get_team_by_normalized_name(normalise_team_key(name)):
+            name = f"{base_name} {suffix}"
+            suffix += 1
+        team_id = uuid.uuid4().hex[:12]
+        db.create_team(
+            team_id,
+            name,
+            normalise_team_key(name),
+            "由既有共享工作区自动迁移",
+            shared["workspace_key"],
+            shared["base_url"],
+            shared["sealed_token"],
+            str(shared.get("configured_by_id") or ""),
+            str(shared.get("configured_by_name") or ""),
+        )
+        return db.get_team(team_id)
+
+    def find_team_reference(value: str) -> dict[str, Any] | None:
+        reference = value.strip()
+        if not reference:
+            return None
+        return db.get_team(reference) or db.get_team_by_normalized_name(
+            normalise_team_key(reference)
+        )
+
+    def active_team_public(payload: dict[str, Any]) -> dict[str, Any] | None:
+        team_id = payload.get("active_team_id")
+        if not team_id:
+            return None
+        team = db.get_team(str(team_id))
+        return team_public(team) if team else None
+
     def unauth_payload() -> dict[str, Any]:
         return {
             "authenticated": False,
             "allow_demo": settings.allow_demo,
             "default_base_url": default_base_url(),
+            "shared": shared_workspace_info(),
         }
 
     def session_public(payload: dict[str, Any]) -> dict[str, Any]:
@@ -229,6 +427,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "workspace": db.workspace_meta(payload["workspace_key"]),
             "allow_demo": settings.allow_demo,
             "timezone": settings.plan_timezone,
+            "shared": shared_workspace_info(),
+            "can_manage": can_manage_shared(payload),
+            "active_team": active_team_public(payload),
         }
 
     def set_session_cookie(response: Response, raw_token: str) -> None:
@@ -245,7 +446,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def clear_session_cookie(response: Response) -> None:
         response.delete_cookie(key=COOKIE_NAME, path="/")
 
-    def create_session_response(payload: dict[str, Any]) -> JSONResponse:
+    def create_session_response(
+        payload: dict[str, Any], extra: dict[str, Any] | None = None
+    ) -> JSONResponse:
         raw_value = new_secret(36)
         payload = {
             **payload,
@@ -256,9 +459,71 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         db.create_session(
             hash_secret(raw_value), sealed, time.time() + session_ttl_seconds
         )
-        response = JSONResponse(session_public(payload))
+        response = JSONResponse({**session_public(payload), **(extra or {})})
         set_session_cookie(response, raw_value)
         return response
+
+    def shared_session() -> dict[str, Any]:
+        """Load the server-managed team workspace used by anonymous viewers."""
+
+        shared = db.get_shared_workspace()
+        if not shared:
+            raise AppError(
+                401,
+                "SESSION_REQUIRED",
+                "请先由 Scrum Master 完成首次配置，再访问团队视图。",
+            )
+        try:
+            payload = json.loads(cipher.decrypt(shared["sealed_token"]))
+        except (AppError, json.JSONDecodeError, TypeError) as exc:
+            raise AppError(
+                401,
+                "SHARED_TOKEN_INVALID",
+                "共享工作区的个人令牌已不可用，请 Scrum Master 重新登录并更新令牌。",
+            ) from exc
+        if not isinstance(payload, dict) or not payload.get("workspace_key"):
+            raise AppError(
+                401,
+                "SHARED_TOKEN_INVALID",
+                "共享工作区配置无效，请 Scrum Master 重新完成首次配置。",
+            )
+        return payload
+
+    def viewer_session(request: Request) -> dict[str, Any]:
+        """Resolve a direct team-board request, then a cookie session, then legacy shared data."""
+
+        team_ref = (
+            request.headers.get("x-team-key")
+            or request.query_params.get("team")
+            or ""
+        ).strip()
+        if team_ref:
+            team = find_team_reference(team_ref)
+            if not team:
+                raise AppError(404, "TEAM_NOT_FOUND", "团队不存在或已被删除。")
+            return team_session_payload(team)
+        payload = optional_cookie_session(request)
+        if payload is not None:
+            return payload
+        return shared_session()
+
+    def manage_session(
+        session: dict[str, Any] = Depends(current_session),
+    ) -> dict[str, Any]:
+        """Only the PingCode user who initialized the shared workspace may manage it."""
+
+        shared = db.get_shared_workspace()
+        if shared and not session.get("demo") and shared.get("configured_by_id"):
+            user = session.get("user") if isinstance(session.get("user"), dict) else {}
+            if str(user.get("id") or "") != str(shared.get("configured_by_id") or ""):
+                raise AppError(
+                    403,
+                    "SCRUM_MASTER_REQUIRED",
+                    "只有平台 Scrum Master 可以修改团队令牌、团队关系或数据。",
+                )
+        return session
+
+    ensure_legacy_team()
 
     def new_client(payload: dict[str, Any]) -> PingCodeClient:
         return PingCodeClient(
@@ -296,23 +561,61 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def login(body: SessionCreate) -> JSONResponse:
         token = body.token.strip()
         base_url = normalize_base_url(body.base_url or settings.pingcode_base_url)
-        async with PingCodeClient(
-            base_url,
-            token,
-            timeout=settings.pingcode_timeout_seconds,
-            max_retries=settings.pingcode_max_retries,
-        ) as client:
-            myself = await client.myself()
+        try:
+            async with PingCodeClient(
+                base_url,
+                token,
+                timeout=settings.pingcode_timeout_seconds,
+                max_retries=settings.pingcode_max_retries,
+            ) as client:
+                myself = await client.myself()
+            user = _public_user(myself)
+        except UpstreamError as exc:
+            if exc.status_code != 403:
+                raise
+            # A team may explicitly bind a data-only PAT that can read projects
+            # and products but lacks the separate PingCode identity scope. The
+            # binding was authorized by an existing Scrum Master and is stored
+            # server-side, so it can safely identify the team and its owner.
+            ensure_legacy_team()
+            bound_team = find_team_by_token(token, base_url)
+            if bound_team is None:
+                raise UpstreamError(
+                    403,
+                    "PINGCODE_IDENTITY_FORBIDDEN",
+                    "当前令牌未授予 PingCode 个人身份读取（access_token）权限，无法识别登录账号。"
+                    "请在创建令牌时勾选个人/账号信息读取权限；或先使用可登录的 Scrum Master 令牌登录，"
+                    "在数据源设置中把它绑定为某个团队的令牌，绑定后即可用该令牌登录对应团队。",
+                ) from exc
+            payload = team_session_payload(bound_team)
+            payload["token"] = token
+            payload["base_url"] = base_url
+            payload["demo"] = False
+            payload["user"] = team_owner_user(bound_team, payload)
+            return create_session_response(payload)
         db.purge_expired_sessions()
-        workspace_key = workspace_key_for(base_url)
-        db.ensure_workspace(workspace_key)
-        payload = {
-            "token": token,
-            "base_url": base_url,
-            "workspace_key": workspace_key,
-            "demo": False,
-            "user": _public_user(myself),
-        }
+        team = ensure_legacy_team()
+        if team is not None and team.get("base_url") != base_url:
+            team = None
+        if team is None:
+            teams = [item for item in db.list_teams() if item.get("base_url") == base_url]
+            team = teams[0] if teams else None
+        if team is not None:
+            payload = team_session_payload(team)
+            payload["token"] = token
+            payload["base_url"] = base_url
+            payload["demo"] = False
+            payload["user"] = user
+        else:
+            workspace_key = workspace_key_for(base_url)
+            db.ensure_workspace(workspace_key)
+            payload = {
+                "token": token,
+                "base_url": base_url,
+                "workspace_key": workspace_key,
+                "demo": False,
+                "user": user,
+            }
         return create_session_response(payload)
 
     @app.post("/api/session/demo")
@@ -329,6 +632,275 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "user": _public_user(demo_user()),
         }
         return create_session_response(payload)
+
+    @app.post("/api/setup/connect")
+    async def setup_connect(body: SessionCreate, request: Request) -> JSONResponse:
+        """First-run Scrum Master setup: verify the PAT and persist it for shared views.
+
+        The token is encrypted at rest with the same Fernet cipher as normal
+        sessions. Anonymous visitors never receive it; they only gain read
+        access to the workspace once the Scrum Master has saved mappings and
+        completed the first sync.
+        """
+
+        token = body.token.strip()
+        base_url = normalize_base_url(body.base_url or settings.pingcode_base_url)
+        workspace_key = workspace_key_for(base_url)
+        existing = db.get_shared_workspace()
+        reauth_user: dict[str, Any] | None = None
+        if existing:
+            existing_meta = db.workspace_meta(existing["workspace_key"])
+            if existing_meta.get("has_settings"):
+                current = optional_cookie_session(request)
+                if current is None:
+                    raise AppError(
+                        409,
+                        "SETUP_LOCKED",
+                        "共享工作区已初始化，请先以 Scrum Master 身份登录，再更新令牌或团队配置。",
+                    )
+                supplied = request.headers.get("x-csrf-token", "")
+                expected = str(current.get("csrf") or "")
+                if not expected or not hmac.compare_digest(supplied, expected):
+                    raise AppError(403, "CSRF_INVALID", "请求校验失败，请刷新页面后重试。")
+                if current.get("demo"):
+                    raise AppError(
+                        403,
+                        "SCRUM_MASTER_REQUIRED",
+                        "演示会话不能修改共享工作区的个人令牌。",
+                    )
+                current_user = (
+                    current.get("user") if isinstance(current.get("user"), dict) else {}
+                )
+                owner_id = str(existing.get("configured_by_id") or "")
+                if owner_id and str(current_user.get("id") or "") != owner_id:
+                    raise AppError(
+                        403,
+                        "SCRUM_MASTER_REQUIRED",
+                        "只有首次配置共享工作区的 Scrum Master 可以更新令牌。",
+                    )
+                if existing["workspace_key"] != workspace_key:
+                    raise AppError(
+                        409,
+                        "SHARED_WORKSPACE_LOCKED",
+                        "已初始化的团队工作区不能直接切换 PingCode API 地址。",
+                    )
+                # The current owner session already proves who the Scrum Master
+                # is. Let the new PAT be a data-only credential, while initial
+                # setup still requires /v2/myself to establish the owner.
+                reauth_user = {
+                    "id": str(current_user.get("id") or ""),
+                    "name": str(current_user.get("name") or "PingCode 用户"),
+                    "username": str(current_user.get("username") or ""),
+                    "email": current_user.get("email") if isinstance(current_user.get("email"), str) else None,
+                }
+
+        user = reauth_user
+        if user is None:
+            async with PingCodeClient(
+                base_url,
+                token,
+                timeout=settings.pingcode_timeout_seconds,
+                max_retries=settings.pingcode_max_retries,
+            ) as client:
+                myself = await client.myself()
+            user = _public_user(myself)
+        db.purge_expired_sessions()
+        db.ensure_workspace(workspace_key)
+        payload = {
+            "token": token,
+            "base_url": base_url,
+            "workspace_key": workspace_key,
+            "demo": False,
+            "user": user,
+        }
+        # Verify the project/product read permissions before storing the PAT as
+        # the credential that will serve anonymous viewers.
+        projects, products, _ = await fetch_catalog(payload)
+        sealed = cipher.encrypt(json.dumps(payload, ensure_ascii=False))
+        db.save_shared_workspace(
+            workspace_key,
+            base_url,
+            sealed,
+            str(user.get("id") or ""),
+            str(user.get("name") or ""),
+        )
+        team = ensure_legacy_team()
+        if team is not None:
+            db.update_team_sealed_token(team["id"], sealed)
+            payload["workspace_key"] = team["workspace_key"]
+            payload["active_team_id"] = team["id"]
+        permission_checks = [
+            {
+                "key": "identity",
+                "label": "个人身份读取",
+                "ok": True,
+                "detail": str(user.get("name") or user.get("username") or "已验证"),
+            },
+            {
+                "key": "projects",
+                "label": "项目与工作项类型读取",
+                "ok": True,
+                "detail": f"{len(projects)} 个项目",
+            },
+            {
+                "key": "products",
+                "label": "产品管理读取",
+                "ok": True,
+                "detail": f"{len(products)} 个产品",
+            },
+        ]
+        return create_session_response(payload, {"permission_checks": permission_checks})
+
+    # -------------------------------------------------------------------- teams
+    def ensure_team_name_available(name: str, exclude_id: str | None = None) -> str:
+        normalized = normalise_team_key(name)
+        existing = db.get_team_by_normalized_name(normalized)
+        if existing and existing["id"] != exclude_id:
+            raise AppError(
+                409,
+                "TEAM_NAME_EXISTS",
+                f"已存在同名团队「{existing['name']}」，请换一个名称。",
+            )
+        return normalized
+
+    @app.get("/api/teams")
+    def list_teams(session: dict[str, Any] = Depends(manage_session)) -> dict[str, Any]:
+        ensure_legacy_team()
+        return {"teams": [team_public(team) for team in db.list_teams()]}
+
+    @app.get("/api/teams/resolve")
+    def resolve_team(key: str = Query(min_length=1, max_length=120)) -> dict[str, Any]:
+        ensure_legacy_team()
+        team = find_team_reference(key)
+        if team is None:
+            raise AppError(404, "TEAM_NOT_FOUND", "团队不存在或已被删除。")
+        return {"team": team_public(team)}
+
+    @app.post("/api/session/team")
+    def switch_team(
+        body: TeamSwitch, session: dict[str, Any] = Depends(manage_session)
+    ) -> JSONResponse:
+        if session.get("demo"):
+            raise AppError(409, "TEAM_SWITCH_DEMO_UNSUPPORTED", "演示工作区不参与团队切换。")
+        team = db.get_team(body.team_id)
+        if team is None:
+            raise AppError(404, "TEAM_NOT_FOUND", "团队不存在或已被删除。")
+        payload = team_session_payload(team)
+        payload["user"] = session.get("user")
+        payload["demo"] = False
+        return create_session_response(payload)
+
+    @app.post("/api/teams")
+    def create_team(
+        body: TeamCreate, session: dict[str, Any] = Depends(manage_session)
+    ) -> JSONResponse:
+        if session.get("demo"):
+            raise AppError(409, "TEAM_CREATE_DEMO_UNSUPPORTED", "演示工作区不支持创建团队。")
+        normalized = ensure_team_name_available(body.name)
+        team_id = uuid.uuid4().hex[:12]
+        workspace_key = f"team:{team_id}"
+        db.ensure_workspace(workspace_key)
+        user = session.get("user") if isinstance(session.get("user"), dict) else {}
+        sealed_payload = {
+            "token": str(session.get("token") or ""),
+            "base_url": str(session.get("base_url") or ""),
+            "workspace_key": workspace_key,
+            "demo": False,
+            "user": user,
+        }
+        sealed = cipher.encrypt(json.dumps(sealed_payload, ensure_ascii=False))
+        db.create_team(
+            team_id,
+            body.name,
+            normalized,
+            body.description,
+            workspace_key,
+            sealed_payload["base_url"],
+            sealed,
+            str(user.get("id") or ""),
+            str(user.get("name") or ""),
+        )
+        payload = {**sealed_payload, "active_team_id": team_id}
+        return create_session_response(payload)
+
+    @app.put("/api/teams/{team_id}")
+    def update_team(
+        team_id: str,
+        body: TeamCreate,
+        session: dict[str, Any] = Depends(manage_session),
+    ) -> dict[str, Any]:
+        existing = db.get_team(team_id)
+        if existing is None:
+            raise AppError(404, "TEAM_NOT_FOUND", "团队不存在或已被删除。")
+        normalized = ensure_team_name_available(body.name, exclude_id=team_id)
+        db.update_team(team_id, body.name, normalized, body.description)
+        row = db.get_team(team_id)
+        assert row is not None
+        return {"team": team_public(row)}
+
+    @app.put("/api/teams/{team_id}/credential")
+    async def update_team_credential(
+        team_id: str,
+        body: TeamCredentialUpdate,
+        session: dict[str, Any] = Depends(manage_session),
+    ) -> dict[str, Any]:
+        """Replace only one team's PAT after validating its own API access."""
+
+        if session.get("demo"):
+            raise AppError(409, "TEAM_CREDENTIAL_DEMO_UNSUPPORTED", "演示工作区不支持更新团队令牌。")
+        team = db.get_team(team_id)
+        if team is None:
+            raise AppError(404, "TEAM_NOT_FOUND", "团队不存在或已被删除。")
+        base_url = normalize_base_url(str(team["base_url"]))
+        token = body.token.strip()
+        # The operator is already authenticated and authorized as the platform
+        # Scrum Master. The replacement PAT is only a data credential for this
+        # team, so it needs project/product read scopes and does not need the
+        # separate PingCode identity scope used by /v2/myself.
+        session_user = session.get("user") if isinstance(session.get("user"), dict) else {}
+        user = {
+            "id": str(session_user.get("id") or ""),
+            "name": str(session_user.get("name") or "PingCode 用户"),
+            "username": str(session_user.get("username") or ""),
+            "email": session_user.get("email") if isinstance(session_user.get("email"), str) else None,
+        }
+        payload = {
+            "token": token,
+            "base_url": base_url,
+            "workspace_key": team["workspace_key"],
+            "demo": False,
+            "user": user,
+        }
+        # Validate the same catalog permissions the team needs before replacing
+        # its credential. A failed request leaves the previous token untouched.
+        await fetch_catalog(payload)
+        sealed = cipher.encrypt(json.dumps(payload, ensure_ascii=False))
+        user_id = str(user.get("id") or "")
+        user_name = str(user.get("name") or "")
+        if not db.update_team_credentials(team_id, sealed, user_id, user_name):
+            raise AppError(404, "TEAM_NOT_FOUND", "团队不存在或已被删除。")
+        shared = db.get_shared_workspace()
+        if shared and shared["workspace_key"] == team["workspace_key"]:
+            # Keep the legacy shared-workspace fallback in sync with the default
+            # team, without touching any other team's credential.
+            db.save_shared_workspace(
+                team["workspace_key"],
+                base_url,
+                sealed,
+                user_id,
+                user_name,
+            )
+        row = db.get_team(team_id)
+        assert row is not None
+        return {"team": team_public(row)}
+
+    @app.delete("/api/teams/{team_id}")
+    def delete_team(
+        team_id: str, session: dict[str, Any] = Depends(manage_session)
+    ) -> dict[str, Any]:
+        if not db.delete_team(team_id):
+            raise AppError(404, "TEAM_NOT_FOUND", "团队不存在或已被删除。")
+        return {"ok": True}
 
     @app.delete("/api/session")
     def logout(
@@ -503,7 +1075,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.put("/api/settings")
     def put_settings(
         body: WorkspaceSettings,
-        session: dict[str, Any] = Depends(current_session),
+        session: dict[str, Any] = Depends(manage_session),
     ) -> dict[str, Any]:
         workspace_key = session["workspace_key"]
         catalog = db.get_catalog(workspace_key)
@@ -529,11 +1101,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         progress("正在准备刷新任务", 2)
         raw_settings = db.get_settings(workspace_key)
         if not raw_settings:
-            raise AppError(409, "SETTINGS_REQUIRED", "请先完成工作区配置，再同步 PingCode 数据。")
+            raise AppError(409, "SETTINGS_REQUIRED", "请先完成当前团队的任务管理关系配置，再同步 PingCode 数据。")
         try:
             cfg = WorkspaceSettings.model_validate(raw_settings)
         except ValidationError as exc:
-            raise AppError(409, "INVALID_SETTINGS", "工作区配置已失效，请前往数据源设置重新保存。") from exc
+            raise AppError(409, "INVALID_SETTINGS", "团队配置已失效，请前往数据源设置重新保存。") from exc
         project_ids = [cfg.parent_project_id, *[child.project_id for child in cfg.child_projects]]
         started = time.perf_counter()
         if session.get("demo"):
@@ -554,6 +1126,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 ship_data["ideas"],
                 ship_data["relations"],
                 now,
+                workitem_relations=[],
             )
             progress("同步完成", 100)
             return {
@@ -581,10 +1154,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         async with client:
             semaphore = asyncio.Semaphore(3)
 
-            async def load_project(project_id: str) -> tuple[str, list[dict[str, Any]]]:
+            async def load_project(
+                project_id: str,
+            ) -> tuple[str, list[dict[str, Any]], list[dict[str, Any]]]:
                 async with semaphore:
                     try:
-                        return project_id, await client.list_workitems(project_id)
+                        workitems, sprints = await asyncio.gather(
+                            client.list_workitems(project_id),
+                            client.list_sprints(project_id),
+                        )
+                        return project_id, workitems, sprints
                     finally:
                         nonlocal completed_projects
                         completed_projects += 1
@@ -682,12 +1261,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         progress("正在校验与整理数据", 88)
         items_by_id: dict[str, dict[str, Any]] = {}
+        sprint_rows: list[dict[str, Any]] = []
         for project_id, result in zip(project_ids, project_results):
             if isinstance(result, BaseException):
                 if isinstance(result, (AppError, UpstreamError)):
                     raise result
                 raise UpstreamError(502, "PINGCODE_BAD_RESPONSE", "同步工作项失败。") from result
-            _, loaded = result
+            _, loaded, project_sprints = result
             catalog_project = catalog_by_id.get(project_id, {})
             for item in loaded:
                 if not isinstance(item, dict) or not item.get("id"):
@@ -706,6 +1286,87 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     # Guard against a misbehaving endpoint returning another project.
                     item["project"] = {**project_value, "id": str(project_value["id"])}
                 items_by_id[str(item["id"])] = item
+            for sprint in project_sprints:
+                if not isinstance(sprint, dict) or not sprint.get("id"):
+                    continue
+                sprint_rows.append(
+                    {
+                        "project_id": project_id,
+                        "sprint_id": str(sprint["id"]),
+                        "payload": sprint,
+                    }
+                )
+        workitem_relations: list[dict[str, Any]] = []
+        if cfg.delivery_mode == "relation":
+            progress("正在读取特性关联", 90)
+            feature_items = [
+                item
+                for item in items_by_id.values()
+                if resolve_role(cfg, item) == "feature"
+            ]
+            delivery_project_ids = {child.project_id for child in cfg.child_projects}
+            relation_semaphore = asyncio.Semaphore(5)
+            relation_client = new_client(session)
+
+            async def load_feature_relations(
+                feature_id: str,
+            ) -> tuple[str, list[dict[str, Any]]]:
+                async with relation_semaphore:
+                    return feature_id, await relation_client.list_workitem_relations(feature_id)
+
+            async with relation_client:
+                relation_results = await asyncio.gather(
+                    *(
+                        load_feature_relations(str(item["id"]))
+                        for item in feature_items
+                    ),
+                    return_exceptions=True,
+                )
+            relations_by_id: dict[str, dict[str, Any]] = {}
+            for result in relation_results:
+                if isinstance(result, BaseException):
+                    if isinstance(result, (AppError, UpstreamError)):
+                        raise result
+                    raise UpstreamError(
+                        502, "PINGCODE_BAD_RESPONSE", "读取特性关联失败。"
+                    ) from result
+                feature_id, raw_relations = result
+                for relation in raw_relations:
+                    if not isinstance(relation, dict):
+                        continue
+                    target = (
+                        relation.get("target_work_item")
+                        if isinstance(relation.get("target_work_item"), dict)
+                        else {}
+                    )
+                    target_id = str(
+                        target.get("id")
+                        or relation.get("target_work_item_id")
+                        or relation.get("target_id")
+                        or ""
+                    )
+                    target_item = items_by_id.get(target_id)
+                    if target_item is None or resolve_role(cfg, target_item) != "story":
+                        continue
+                    target_project = (
+                        target_item.get("project")
+                        if isinstance(target_item.get("project"), dict)
+                        else {}
+                    )
+                    if str(target_project.get("id") or "") not in delivery_project_ids:
+                        continue
+                    relation_type = str(relation.get("relation_type") or "relate")
+                    relation_id = str(
+                        relation.get("id")
+                        or f"{feature_id}:{target_id}:{relation_type}"
+                    )
+                    relations_by_id[relation_id] = {
+                        "relation_id": relation_id,
+                        "source_id": feature_id,
+                        "target_id": target_id,
+                        "relation_type": relation_type,
+                    }
+            workitem_relations = list(relations_by_id.values())
         now = time.time()
         progress("正在写入本地缓存", 94)
         db.commit_refresh_snapshot(
@@ -717,6 +1378,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             ship_ideas,
             ship_relations,
             now,
+            workitem_relations=workitem_relations,
+            sprints=sprint_rows,
         )
         progress("同步完成", 100)
         return {
@@ -744,7 +1407,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/api/sync/jobs")
     async def start_sync_job(
-        session: dict[str, Any] = Depends(current_session),
+        session: dict[str, Any] = Depends(manage_session),
     ) -> dict[str, Any]:
         """Start the single refresh slot, or join the job already running."""
         job, reused = await start_refresh_job(session)
@@ -752,13 +1415,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/sync/status")
     async def sync_status(
-        session: dict[str, Any] = Depends(current_session),
+        session: dict[str, Any] = Depends(viewer_session),
     ) -> dict[str, Any]:
         """Lightweight polling endpoint used by every open frontend."""
         return app.state.refresh_jobs.status(session["workspace_key"])
 
     @app.post("/api/sync")
-    async def sync(session: dict[str, Any] = Depends(current_session)) -> dict[str, Any]:
+    async def sync(session: dict[str, Any] = Depends(manage_session)) -> dict[str, Any]:
         """Backward-compatible blocking sync; it waits on the same single job."""
         job, _ = await start_refresh_job(session)
         await RefreshJobManager.wait(job)
@@ -779,13 +1442,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         meta = db.workspace_meta(workspace_key)
         raw_settings = db.get_settings(workspace_key)
         if not raw_settings:
-            raise AppError(409, "SETTINGS_REQUIRED", "请先完成工作区配置。")
+            raise AppError(409, "SETTINGS_REQUIRED", "请先完成当前团队的任务管理关系配置。")
         if not meta.get("synced_at"):
-            raise AppError(409, "SYNC_REQUIRED", "尚未同步 PingCode 数据，请先同步。")
+            raise AppError(409, "SYNC_REQUIRED", "当前团队尚未同步 PingCode 数据，请 Scrum Master 登录后完成首次同步。")
         try:
             cfg = WorkspaceSettings.model_validate(raw_settings)
         except ValidationError as exc:
-            raise AppError(409, "INVALID_SETTINGS", "工作区配置已失效，请重新保存。") from exc
+            raise AppError(409, "INVALID_SETTINGS", "团队配置已失效，请重新保存。") from exc
         project_ids = [cfg.parent_project_id, *[child.project_id for child in cfg.child_projects]]
         items = db.list_workitems(workspace_key, project_ids)
         return cfg, items, meta
@@ -795,6 +1458,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     ) -> dict[str, Any]:
         cfg, items, meta = workspace_context(session)
         links = db.list_links(session["workspace_key"])
+        workitem_relations = (
+            db.list_workitem_relations(session["workspace_key"])
+            if cfg.delivery_mode == "relation"
+            else []
+        )
+        project_sprints = db.list_sprints(session["workspace_key"])
         ship_kwargs: dict[str, Any] = {}
         if cfg.product_id:
             ship_data = db.get_ship_data(session["workspace_key"], cfg.product_id)
@@ -813,30 +1482,33 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 timezone_name=settings.plan_timezone,
                 today=getattr(app.state, "today_override", None),
                 synced_at=meta.get("synced_at"),
+                workitem_relations=workitem_relations,
+                project_sprints=project_sprints,
+                prefer_planned_quarter=not bool(session.get("demo")),
                 **ship_kwargs,
             )
         except ValidationError as exc:
-            raise AppError(409, "INVALID_SETTINGS", "工作区配置已失效，请重新保存。") from exc
+            raise AppError(409, "INVALID_SETTINGS", "团队配置已失效，请重新保存。") from exc
 
     @app.get("/api/board")
     def get_board(
         view: str = "quarter",
         period: str | None = None,
-        session: dict[str, Any] = Depends(current_session),
+        session: dict[str, Any] = Depends(viewer_session),
     ) -> dict[str, Any]:
         return board_for_session(session, view, period)
 
     # ------------------------------------------------------------------ whiteboard
     @app.get("/api/whiteboard")
     def get_whiteboard(
-        session: dict[str, Any] = Depends(current_session),
+        session: dict[str, Any] = Depends(viewer_session),
     ) -> dict[str, Any]:
         return {"board": db.get_whiteboard(session["workspace_key"])}
 
     @app.put("/api/whiteboard")
     def put_whiteboard(
         body: WhiteboardSave,
-        session: dict[str, Any] = Depends(current_session),
+        session: dict[str, Any] = Depends(manage_session),
     ) -> dict[str, Any]:
         """Optimistic shared scene save (one board per workspace for P0)."""
         scene = body.scene
@@ -926,7 +1598,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return rows
 
     @app.get("/api/links")
-    def list_links(session: dict[str, Any] = Depends(current_session)) -> dict[str, Any]:
+    def list_links(session: dict[str, Any] = Depends(viewer_session)) -> dict[str, Any]:
         cfg, items, _ = workspace_context(session)
         by_id = {str(item["id"]): item for item in items}
         rows = link_rows(session, cfg, by_id)
@@ -939,7 +1611,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/api/links")
     def add_link(
-        body: LinkCreate, session: dict[str, Any] = Depends(current_session)
+        body: LinkCreate, session: dict[str, Any] = Depends(manage_session)
     ) -> dict[str, Any]:
         cfg, items, _ = workspace_context(session)
         by_id = {str(item["id"]): item for item in items}
@@ -976,7 +1648,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def delete_link(
         feature_id: str,
         story_id: str,
-        session: dict[str, Any] = Depends(current_session),
+        session: dict[str, Any] = Depends(manage_session),
     ) -> dict[str, Any]:
         removed = db.remove_link(session["workspace_key"], feature_id, story_id)
         if not removed:
@@ -984,7 +1656,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"ok": True}
 
     @app.get("/api/link-suggestions")
-    def link_suggestions(session: dict[str, Any] = Depends(current_session)) -> dict[str, Any]:
+    def link_suggestions(session: dict[str, Any] = Depends(viewer_session)) -> dict[str, Any]:
         cfg, items, _ = workspace_context(session)
         by_id = {str(item["id"]): item for item in items}
         roles = {item_id: resolve_role(cfg, item) for item_id, item in by_id.items()}
@@ -1059,7 +1731,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         role: str = "feature",
         q: str = "",
         limit: int = Query(default=30, ge=1, le=200),
-        session: dict[str, Any] = Depends(current_session),
+        session: dict[str, Any] = Depends(viewer_session),
     ) -> dict[str, Any]:
         allowed_roles = {"feature", "story", "requirement", "task", "any"}
         if role not in allowed_roles:
@@ -1099,7 +1771,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def export_board_csv(
         view: str = "quarter",
         period: str | None = None,
-        session: dict[str, Any] = Depends(current_session),
+        session: dict[str, Any] = Depends(viewer_session),
     ) -> Response:
         board = board_for_session(session, view, period)
         role_names = {

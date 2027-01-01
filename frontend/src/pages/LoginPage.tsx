@@ -20,7 +20,7 @@ interface LoginPageProps {
   notice?: string | null;
 }
 
-function TraceIllustration() {
+export function TraceIllustration() {
   return (
     <svg
       className="hero-illustration"

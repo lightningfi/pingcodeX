@@ -17,7 +17,7 @@ if (-not $Output) { $Output = Join-Path $workspace "traceboard-1.0.0-offline.zip
 if (Test-Path $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $stage | Out-Null
 
-foreach ($file in @("README.md", ".env.example", ".gitignore", ".dockerignore", "Dockerfile", "Dockerfile.offline", "docker-compose.yml")) {
+foreach ($file in @("README.md", ".env.example", ".gitignore", ".dockerignore", "Dockerfile", "Dockerfile.offline", "docker-compose.yml", "start-traceboard.bat")) {
     Copy-Item -LiteralPath (Join-Path $root $file) -Destination (Join-Path $stage $file)
 }
 

@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 
 import app.main as main_module
 from app.demo_data import build_demo
+from app.db import Database
 from app.errors import UpstreamError
 
 FIXED_TODAY = date(2026, 12, 26)
@@ -76,6 +77,12 @@ class FakePingCodeClient:
             for item in self.payload["workitems"]
             if item["project"]["id"] == project_id
         ]
+
+    async def list_workitem_relations(self, workitem_id):
+        return []
+
+    async def list_sprints(self, project_id):
+        return []
 
     async def get_all(self, path, params=None, **_kwargs):
         if path == "/v2/ship/products":
@@ -182,9 +189,10 @@ def test_demo_session_cookie_and_board(fixed_demo, client):
     assert board["scope"]["kind"] == "quarter"
     assert board["scope"]["period_id"] == "2026-Q4"
     assert board["summary"]["total_items"] == 50
-    assert board["summary"]["issue_counts"]["error"] == 17
+    assert board["summary"]["issue_counts"]["error"] == 28
     assert board["summary"]["issue_counts"]["warning"] == 9
     assert board["summary"]["issue_counts"]["delivery"] == 6
+    assert board["summary"]["issue_counts"]["iteration"] == 11
     assert len(board["requirements"]) == 4
     assert all(node["source_kind"] == "ship_idea" for node in board["requirements"])
     assert [len(node["tickets"]) for node in board["requirements"]] == [2, 2, 1, 1]
@@ -211,43 +219,39 @@ def test_planning_standards_roundtrip_and_validation(fixed_demo, client):
     catalog = client.get("/api/catalog")
     assert catalog.status_code == 200, catalog.text
     settings = catalog.json()["settings"]
-    assert settings["capacity_hours_per_day"] == 8.0
-    assert settings["capacity_workdays_per_week"] == 5
+    assert "capacity_hours_per_day" not in settings
+    assert "capacity_workdays_per_week" not in settings
     assert settings["capacity_near_percent"] == 90
     assert settings["capacity_over_percent"] == 100
     assert settings["estimate_under_percent"] == 95
 
     payload = {
         **settings,
-        "capacity_hours_per_day": 7.5,
-        "capacity_workdays_per_week": 5,
         "capacity_near_percent": 85,
         "capacity_over_percent": 110,
         "estimate_under_percent": 90,
     }
     saved = client.put("/api/settings", json=payload, headers=headers)
     assert saved.status_code == 200, saved.text
-    assert saved.json()["settings"]["capacity_hours_per_day"] == 7.5
     assert saved.json()["settings"]["capacity_near_percent"] == 85
 
     synced = client.post("/api/sync", headers=headers)
     assert synced.status_code == 200, synced.text
     sprint = client.get("/api/board?view=sprint").json()
     assert sprint["sprint_load"]["standards"] == {
-        "capacity_hours_per_day": 7.5,
+        "capacity_hours_per_day": 8.0,
         "capacity_workdays_per_week": 5,
+        "capacity_source": "iteration",
         "capacity_near_percent": 85,
         "capacity_over_percent": 110,
         "estimate_under_percent": 90,
     }
-    assert sprint["sprint_load"]["capacity_hours"] == 75.0
+    assert sprint["sprint_load"]["capacity_hours"] == 80.0
     assert sprint["sprint_load"]["workdays"] == 10
 
     bad = {**payload, "capacity_near_percent": 120, "capacity_over_percent": 110}
     rejected = client.put("/api/settings", json=bad, headers=headers)
     assert rejected.status_code == 422
-    bad_hours = {**payload, "capacity_hours_per_day": 0}
-    assert client.put("/api/settings", json=bad_hours, headers=headers).status_code == 422
 
 
 @pytest.mark.parametrize(
@@ -509,6 +513,7 @@ def test_real_pat_login_catalog_settings_and_sync_flow(client, monkeypatch):
     assert board_after_links.json()["summary"]["issue_counts"]["error"] == 17
     assert board_after_links.json()["summary"]["issue_counts"]["warning"] == 9
     assert board_after_links.json()["summary"]["issue_counts"]["delivery"] == 6
+    assert board_after_links.json()["summary"]["issue_counts"]["iteration"] == 0
     assert client.get("/api/links").json()["count"] == 12
 
     # Cache is stored under the normalized API root, encrypted and not token-bearing.
@@ -539,6 +544,713 @@ def test_real_login_rejects_invalid_pat_and_does_not_create_session(client, monk
     assert body["error"]["code"] == "PINGCODE_UNAUTHORIZED"
     assert "definitely-wrong" not in response.text
     assert client.get("/api/session").json()["authenticated"] is False
+
+
+def test_shared_workspace_setup_unlocks_anonymous_read_only_views(client, monkeypatch):
+    monkeypatch.setattr(main_module, "PingCodeClient", FakePingCodeClient)
+
+    before = client.get("/api/session").json()
+    assert before["authenticated"] is False
+    assert before["shared"]["available"] is False
+    assert client.get("/api/board").status_code == 401
+
+    # First-run Scrum Master setup validates the PAT and persists it encrypted.
+    response = client.post(
+        "/api/setup/connect",
+        json={
+            "token": FakePingCodeClient.valid_token,
+            "base_url": "https://pingcode.corp.test",
+        },
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    headers = {"X-CSRF-Token": body["csrf_token"]}
+    assert body["authenticated"] is True
+    assert body["can_manage"] is True
+    assert "pc-test-token" not in response.text
+    assert body["shared"]["available"] is True
+    assert body["shared"]["configured"] is False
+    assert body["shared"]["has_settings"] is False
+    assert body["shared"]["configured_by_name"] == "测试用户"
+    assert [check["key"] for check in body["permission_checks"]] == [
+        "identity",
+        "projects",
+        "products",
+    ]
+    assert all(check["ok"] for check in body["permission_checks"])
+
+    db = client.app.state.db
+    shared = db.get_shared_workspace()
+    assert shared is not None
+    assert "pc-test-token" not in shared["sealed_token"]
+
+    settings = FakePingCodeClient.payload["settings"]
+    saved = client.put("/api/settings", json=settings, headers=headers)
+    assert saved.status_code == 200, saved.text
+    synced = client.post("/api/sync", headers=headers)
+    assert synced.status_code == 200, synced.text
+    for feature_id, story_id in FakePingCodeClient.payload["links"]:
+        created = client.post(
+            "/api/links",
+            json={"feature_id": feature_id, "story_id": story_id},
+            headers=headers,
+        )
+        assert created.status_code == 200, created.text
+
+    # The session is only needed for management. Views keep working anonymously.
+    assert client.delete("/api/session", headers=headers).status_code == 200
+    after = client.get("/api/session").json()
+    assert after["authenticated"] is False
+    assert after["shared"]["configured"] is True
+    assert after["shared"]["has_settings"] is True
+    assert after["shared"]["synced_items"] == 46
+    assert after["shared"]["configured_by_name"] == "测试用户"
+
+    for path in (
+        "/api/board?view=quarter&period=2026-Q4",
+        "/api/board/export.csv?view=quarter&period=2026-Q4",
+        "/api/whiteboard",
+        "/api/links",
+        "/api/link-suggestions",
+        "/api/workitems/search?role=task&q=NOVA",
+        "/api/sync/status",
+    ):
+        response = client.get(path)
+        assert response.status_code == 200, (path, response.text)
+    assert client.get("/api/board?view=quarter&period=2026-Q4").json()["summary"]["total_items"] == 50
+
+    # Anonymous visitors can view, but must not mutate team configuration/data.
+    assert client.put("/api/settings", json=settings).status_code == 401
+    assert client.post("/api/sync/jobs").status_code == 401
+    assert client.post("/api/sync").status_code == 401
+    whiteboard = {
+        "title": "不应写入",
+        "scene": {"elements": [], "appState": {}},
+        "base_version": 0,
+    }
+    assert client.put("/api/whiteboard", json=whiteboard).status_code == 401
+    feature_id, story_id = FakePingCodeClient.payload["links"][0]
+    assert (
+        client.post(
+            "/api/links",
+            json={"feature_id": feature_id, "story_id": story_id},
+        ).status_code
+        == 401
+    )
+    assert (
+        client.delete(f"/api/links/{feature_id}/{story_id}").status_code == 401
+    )
+
+    # Once initialized, replacing the shared PAT requires the SM to log in first.
+    locked = client.post(
+        "/api/setup/connect",
+        json={
+            "token": FakePingCodeClient.valid_token,
+            "base_url": "https://pingcode.corp.test",
+        },
+    )
+    assert locked.status_code == 409
+    assert locked.json()["error"]["code"] == "SETUP_LOCKED"
+
+    team_id = body["active_team"]["id"]
+    anonymous_credential = client.put(
+        f"/api/teams/{team_id}/credential",
+        json={"token": FakePingCodeClient.valid_token},
+    )
+    assert anonymous_credential.status_code == 401
+    assert anonymous_credential.json()["error"]["code"] == "SESSION_REQUIRED"
+
+    logged_in = client.post(
+        "/api/session",
+        json={
+            "token": FakePingCodeClient.valid_token,
+            "base_url": "https://pingcode.corp.test",
+        },
+    )
+    assert logged_in.status_code == 200, logged_in.text
+    authenticated = logged_in.json()
+    assert authenticated["can_manage"] is True
+    updated = client.post(
+        "/api/setup/connect",
+        json={
+            "token": FakePingCodeClient.valid_token,
+            "base_url": "https://pingcode.corp.test",
+        },
+        headers={"X-CSRF-Token": authenticated["csrf_token"]},
+    )
+    assert updated.status_code == 200, updated.text
+
+
+def test_shared_workspace_non_owner_is_read_only(client, monkeypatch):
+    class OtherUserPingCodeClient(FakePingCodeClient):
+        async def myself(self):
+            return {
+                "id": "pc-user-2",
+                "name": "另一位成员",
+                "email": "other@corp.local",
+                "timezone": "Asia/Shanghai",
+            }
+
+    monkeypatch.setattr(main_module, "PingCodeClient", FakePingCodeClient)
+    base_url = "https://pingcode.corp.test"
+    setup = client.post(
+        "/api/setup/connect",
+        json={"token": FakePingCodeClient.valid_token, "base_url": base_url},
+    )
+    assert setup.status_code == 200, setup.text
+    team_id = setup.json()["active_team"]["id"]
+    owner_headers = {"X-CSRF-Token": setup.json()["csrf_token"]}
+    settings = FakePingCodeClient.payload["settings"]
+    assert client.put("/api/settings", json=settings, headers=owner_headers).status_code == 200
+    assert client.post("/api/sync", headers=owner_headers).status_code == 200
+    assert client.delete("/api/session", headers=owner_headers).status_code == 200
+
+    monkeypatch.setattr(main_module, "PingCodeClient", OtherUserPingCodeClient)
+    login = client.post(
+        "/api/session",
+        json={"token": FakePingCodeClient.valid_token, "base_url": base_url},
+    )
+    assert login.status_code == 200, login.text
+    body = login.json()
+    assert body["user"]["id"] == "pc-user-2"
+    assert body["can_manage"] is False
+    other_headers = {"X-CSRF-Token": body["csrf_token"]}
+
+    # The workspace is readable, but only its initializing SM can manage it.
+    assert client.get("/api/board").status_code == 200
+    denied = client.put("/api/settings", json=settings, headers=other_headers)
+    assert denied.status_code == 403
+    assert denied.json()["error"]["code"] == "SCRUM_MASTER_REQUIRED"
+    denied_credential = client.put(
+        f"/api/teams/{team_id}/credential",
+        json={"token": FakePingCodeClient.valid_token},
+        headers=other_headers,
+    )
+    assert denied_credential.status_code == 403
+    assert denied_credential.json()["error"]["code"] == "SCRUM_MASTER_REQUIRED"
+    assert client.post("/api/sync/jobs", headers=other_headers).status_code == 403
+    assert client.post("/api/sync", headers=other_headers).status_code == 403
+    assert (
+        client.put(
+            "/api/whiteboard",
+            json={"title": "x", "scene": {"elements": []}, "base_version": 0},
+            headers=other_headers,
+        ).status_code
+        == 403
+    )
+    relogin = client.post(
+        "/api/setup/connect",
+        json={"token": FakePingCodeClient.valid_token, "base_url": base_url},
+        headers=other_headers,
+    )
+    assert relogin.status_code == 403
+    assert relogin.json()["error"]["code"] == "SCRUM_MASTER_REQUIRED"
+
+
+def test_scrum_master_creates_teams_with_isolated_team_data(client, monkeypatch):
+    monkeypatch.setattr(main_module, "PingCodeClient", FakePingCodeClient)
+    base_url = "https://pingcode.corp.test"
+    setup = client.post(
+        "/api/setup/connect",
+        json={"token": FakePingCodeClient.valid_token, "base_url": base_url},
+    )
+    assert setup.status_code == 200, setup.text
+    setup_body = setup.json()
+    first_team = setup_body["active_team"]
+    assert first_team is not None
+    owner_headers = {"X-CSRF-Token": setup_body["csrf_token"]}
+    first_team_id = first_team["id"]
+
+    settings = FakePingCodeClient.payload["settings"]
+    assert client.put("/api/settings", json=settings, headers=owner_headers).status_code == 200
+    assert client.post("/api/sync", headers=owner_headers).status_code == 200
+    feature_id, story_id = FakePingCodeClient.payload["links"][0]
+    created_link = client.post(
+        "/api/links",
+        json={"feature_id": feature_id, "story_id": story_id},
+        headers=owner_headers,
+    )
+    assert created_link.status_code == 200, created_link.text
+    assert client.get("/api/links").json()["count"] == 1
+
+    created = client.post(
+        "/api/teams",
+        json={"name": "DebugTeam", "description": "独立团队数据源"},
+        headers=owner_headers,
+    )
+    assert created.status_code == 200, created.text
+    created_body = created.json()
+    second_team = created_body["active_team"]
+    assert second_team is not None
+    assert second_team["id"] != first_team_id
+    assert second_team["name"] == "DebugTeam"
+    assert created_body["workspace"]["has_settings"] is False
+    second_headers = {"X-CSRF-Token": created_body["csrf_token"]}
+
+    # A new team starts with its own empty settings/cache/link scope.
+    assert client.get("/api/board").status_code == 409
+    assert client.get("/api/links").status_code == 409
+    assert client.get("/api/catalog").status_code == 200
+    assert (
+        client.put("/api/settings", json=settings, headers=second_headers).status_code
+        == 200
+    )
+    assert client.post("/api/sync", headers=second_headers).status_code == 200
+    assert client.get("/api/links").json()["count"] == 0
+    assert (
+        client.get("/api/board?view=quarter&period=2026-Q4")
+        .json()["summary"]["total_items"]
+        > 0
+    )
+
+    teams = client.get("/api/teams").json()["teams"]
+    assert {team["name"] for team in teams} == {first_team["name"], "DebugTeam"}
+    assert all(team["configured"] for team in teams)
+    assert len([project for project in next(t for t in teams if t["id"] == second_team["id"])["projects"]]) == 3
+
+    duplicate = client.post(
+        "/api/teams",
+        json={"name": "debug team", "description": ""},
+        headers=second_headers,
+    )
+    assert duplicate.status_code == 409
+    assert duplicate.json()["error"]["code"] == "TEAM_NAME_EXISTS"
+    invalid_name = client.post(
+        "/api/teams",
+        json={"name": "bad/name", "description": ""},
+        headers=second_headers,
+    )
+    assert invalid_name.status_code == 422
+
+    # Switching teams changes the session workspace and its data scope.
+    switched = client.post(
+        "/api/session/team",
+        json={"team_id": first_team_id},
+        headers=second_headers,
+    )
+    assert switched.status_code == 200, switched.text
+    first_active = switched.json()["active_team"]
+    assert first_active["id"] == first_team_id
+    first_headers = {"X-CSRF-Token": switched.json()["csrf_token"]}
+    assert client.get("/api/links").json()["count"] == 1
+
+    updated = client.put(
+        f"/api/teams/{second_team['id']}",
+        json={"name": "DebugTeam 改名", "description": "更新后的团队说明"},
+        headers=first_headers,
+    )
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["team"]["name"] == "DebugTeam 改名"
+    assert updated.json()["team"]["description"] == "更新后的团队说明"
+
+    # Team list remains SM-only; public resolution and read views use the team header.
+    assert client.delete("/api/session", headers=first_headers).status_code == 200
+    assert client.get("/api/teams").status_code == 401
+    resolved = client.get("/api/teams/resolve", params={"key": "debugteam 改名"})
+    assert resolved.status_code == 200, resolved.text
+    assert resolved.json()["team"]["id"] == second_team["id"]
+    assert resolved.json()["team"]["configured"] is True
+    first_links = client.get("/api/links", headers={"X-Team-Key": first_team_id})
+    second_links = client.get("/api/links", headers={"X-Team-Key": second_team["id"]})
+    assert first_links.status_code == 200 and first_links.json()["count"] == 1
+    assert second_links.status_code == 200 and second_links.json()["count"] == 0
+    # Legacy anonymous calls without a team header keep resolving the first team.
+    assert client.get("/api/links").json()["count"] == 1
+
+    login = client.post(
+        "/api/session",
+        json={"token": FakePingCodeClient.valid_token, "base_url": base_url},
+    )
+    assert login.status_code == 200, login.text
+    assert login.json()["active_team"]["id"] == first_team_id
+    headers = {"X-CSRF-Token": login.json()["csrf_token"]}
+    assert client.delete(f"/api/teams/{second_team['id']}", headers=headers).status_code == 200
+    remaining = client.get("/api/teams").json()["teams"]
+    assert [team["id"] for team in remaining] == [first_team_id]
+    assert client.get("/api/teams/resolve", params={"key": "DebugTeam 改名"}).status_code == 404
+
+
+def test_team_data_sources_and_credentials_are_independent(client, monkeypatch):
+    """Each team keeps its own PAT, project mapping and local delivery links."""
+
+    class MultiTokenPingCodeClient(FakePingCodeClient):
+        valid_tokens = {FakePingCodeClient.valid_token, "pc-team-b-token"}
+        used_tokens: list[str] = []
+
+        def __init__(self, base_url, token, **_kwargs):
+            if token not in self.valid_tokens:
+                raise UpstreamError(
+                    401,
+                    "PINGCODE_UNAUTHORIZED",
+                    "PingCode 个人访问令牌无效、已过期，或未授予所需授权范围。",
+                )
+            self.base_url = base_url
+            self.token = token
+            type(self).used_tokens.append(token)
+
+    MultiTokenPingCodeClient.used_tokens.clear()
+    monkeypatch.setattr(main_module, "PingCodeClient", MultiTokenPingCodeClient)
+    base_url = "https://pingcode.corp.test"
+    setup = client.post(
+        "/api/setup/connect",
+        json={"token": FakePingCodeClient.valid_token, "base_url": base_url},
+    )
+    assert setup.status_code == 200, setup.text
+    setup_body = setup.json()
+    team_a = setup_body["active_team"]
+    headers_a = {"X-CSRF-Token": setup_body["csrf_token"]}
+    settings = FakePingCodeClient.payload["settings"]
+    old_link = FakePingCodeClient.payload["links"][0]
+    new_link = FakePingCodeClient.payload["links"][2]
+
+    # Team A uses both delivery projects and its own feature -> story link.
+    assert client.put("/api/settings", json=settings, headers=headers_a).status_code == 200
+    assert client.post("/api/sync", headers=headers_a).status_code == 200
+    assert (
+        client.post(
+            "/api/links",
+            json={"feature_id": old_link[0], "story_id": old_link[1]},
+            headers=headers_a,
+        ).status_code
+        == 200
+    )
+
+    created = client.post(
+        "/api/teams",
+        json={"name": "Orbit 独立数据源", "description": "只关联 Orbit 交付项目"},
+        headers=headers_a,
+    )
+    assert created.status_code == 200, created.text
+    created_body = created.json()
+    team_b = created_body["active_team"]
+    headers_b = {"X-CSRF-Token": created_body["csrf_token"]}
+    assert client.get("/api/catalog").status_code == 200
+    settings_b = {
+        **settings,
+        "child_projects": [
+            child
+            for child in settings["child_projects"]
+            if child["project_id"] == "demo-proj-orbit"
+        ],
+    }
+    assert len(settings_b["child_projects"]) == 1
+    assert client.put("/api/settings", json=settings_b, headers=headers_b).status_code == 200
+    assert client.post("/api/sync", headers=headers_b).status_code == 200
+    assert client.get("/api/links").json()["count"] == 0
+    assert (
+        client.post(
+            "/api/links",
+            json={"feature_id": new_link[0], "story_id": new_link[1]},
+            headers=headers_b,
+        ).status_code
+        == 200
+    )
+    links_b = client.get("/api/links").json()["links"]
+    assert {(row["feature_id"], row["story_id"]) for row in links_b} == {tuple(new_link)}
+
+    # A wrong PAT is rejected and the existing team credential remains usable.
+    wrong = client.put(
+        f"/api/teams/{team_b['id']}/credential",
+        json={"token": "pc-wrong-token"},
+        headers=headers_b,
+    )
+    assert wrong.status_code == 401
+    assert wrong.json()["error"]["code"] == "PINGCODE_UNAUTHORIZED"
+    assert "pc-wrong-token" not in wrong.text
+    refreshed_b = client.get("/api/catalog?refresh=true")
+    assert refreshed_b.status_code == 200, refreshed_b.text
+    assert MultiTokenPingCodeClient.used_tokens[-1] == FakePingCodeClient.valid_token
+
+    # Only team B gets the replacement token, including its refreshed catalog.
+    updated = client.put(
+        f"/api/teams/{team_b['id']}/credential",
+        json={"token": "pc-team-b-token"},
+        headers=headers_b,
+    )
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["team"]["id"] == team_b["id"]
+    assert updated.json()["team"]["base_url"] == base_url
+    assert "pc-team-b-token" not in updated.text
+    switched_b = client.post(
+        "/api/session/team",
+        json={"team_id": team_b["id"]},
+        headers=headers_b,
+    )
+    assert switched_b.status_code == 200, switched_b.text
+    headers_b = {"X-CSRF-Token": switched_b.json()["csrf_token"]}
+    refreshed_b = client.get("/api/catalog?refresh=true")
+    assert refreshed_b.status_code == 200, refreshed_b.text
+    assert MultiTokenPingCodeClient.used_tokens[-1] == "pc-team-b-token"
+
+    # Team A still uses its original PAT, project mapping and local link.
+    switched_a = client.post(
+        "/api/session/team",
+        json={"team_id": team_a["id"]},
+        headers=headers_b,
+    )
+    assert switched_a.status_code == 200, switched_a.text
+    headers_a = {"X-CSRF-Token": switched_a.json()["csrf_token"]}
+    refreshed_a = client.get("/api/catalog?refresh=true")
+    assert refreshed_a.status_code == 200, refreshed_a.text
+    assert MultiTokenPingCodeClient.used_tokens[-1] == FakePingCodeClient.valid_token
+    assert len(refreshed_a.json()["settings"]["child_projects"]) == 2
+    links_a = client.get("/api/links").json()["links"]
+    assert {(row["feature_id"], row["story_id"]) for row in links_a} == {tuple(old_link)}
+
+    # Switching back to team B retains both its new token and its narrower scope.
+    switched_b = client.post(
+        "/api/session/team",
+        json={"team_id": team_b["id"]},
+        headers=headers_a,
+    )
+    assert switched_b.status_code == 200, switched_b.text
+    headers_b = {"X-CSRF-Token": switched_b.json()["csrf_token"]}
+    catalog_b = client.get("/api/catalog?refresh=true")
+    assert catalog_b.status_code == 200, catalog_b.text
+    assert [child["project_id"] for child in catalog_b.json()["settings"]["child_projects"]] == [
+        "demo-proj-orbit"
+    ]
+    links_b = client.get("/api/links").json()["links"]
+    assert {(row["feature_id"], row["story_id"]) for row in links_b} == {tuple(new_link)}
+
+
+def test_data_only_token_can_be_bound_and_then_log_in_to_its_team(client, monkeypatch):
+    """A PAT without PingCode identity scope works after explicit SM binding."""
+
+    data_token = "pc-data-only-team-token"
+    unbound_token = "pc-unbound-data-token"
+
+    class DataOnlyTokenClient(FakePingCodeClient):
+        accepted_tokens = {FakePingCodeClient.valid_token, data_token, unbound_token}
+
+        def __init__(self, base_url, token, **_kwargs):
+            if token not in self.accepted_tokens:
+                raise UpstreamError(401, "PINGCODE_UNAUTHORIZED", "令牌无效。")
+            self.base_url = base_url
+            self.token = token
+
+        async def myself(self):
+            if self.token in {data_token, unbound_token}:
+                raise UpstreamError(
+                    403,
+                    "PINGCODE_FORBIDDEN",
+                    "PingCode 拒绝访问（403），当前账号无权访问该项目或接口。",
+                )
+            return await super().myself()
+
+    monkeypatch.setattr(main_module, "PingCodeClient", DataOnlyTokenClient)
+    base_url = "https://pingcode.corp.test"
+    setup = client.post(
+        "/api/setup/connect",
+        json={"token": FakePingCodeClient.valid_token, "base_url": base_url},
+    )
+    assert setup.status_code == 200, setup.text
+    setup_body = setup.json()
+    owner_id = setup_body["user"]["id"]
+    team_id = setup_body["active_team"]["id"]
+    owner_headers = {"X-CSRF-Token": setup_body["csrf_token"]}
+    assert (
+        client.put(
+            "/api/settings",
+            json=FakePingCodeClient.payload["settings"],
+            headers=owner_headers,
+        ).status_code
+        == 200
+    )
+
+    # Binding only needs the PAT's project/product read permissions. The
+    # platform SM is established by the existing authenticated session.
+    bound = client.put(
+        f"/api/teams/{team_id}/credential",
+        json={"token": data_token},
+        headers=owner_headers,
+    )
+    assert bound.status_code == 200, bound.text
+    assert bound.json()["team"]["id"] == team_id
+    assert data_token not in bound.text
+
+    # Legacy reauthentication with a logged-in owner preserves that identity too.
+    reauth = client.post(
+        "/api/setup/connect",
+        json={"token": data_token, "base_url": base_url},
+        headers=owner_headers,
+    )
+    assert reauth.status_code == 200, reauth.text
+    assert reauth.json()["user"]["id"] == owner_id
+    assert data_token not in reauth.text
+    reauth_headers = {"X-CSRF-Token": reauth.json()["csrf_token"]}
+    assert client.delete("/api/session", headers=reauth_headers).status_code == 200
+
+    # Once bound server-side, the data-only PAT can log in to that team as its
+    # owner without calling /v2/myself.
+    login = client.post(
+        "/api/session",
+        json={"token": data_token, "base_url": base_url},
+    )
+    assert login.status_code == 200, login.text
+    login_body = login.json()
+    assert login_body["active_team"]["id"] == team_id
+    assert login_body["user"]["id"] == owner_id
+    assert login_body["can_manage"] is True
+    assert data_token not in login.text
+    login_headers = {"X-CSRF-Token": login_body["csrf_token"]}
+    assert client.get("/api/teams").status_code == 200
+    assert client.get("/api/catalog?refresh=true").status_code == 200
+    assert client.delete("/api/session", headers=login_headers).status_code == 200
+
+    # An unbound data-only PAT cannot establish an owner identity and receives
+    # an actionable error instead of a generic 403.
+    rejected = client.post(
+        "/api/session",
+        json={"token": unbound_token, "base_url": base_url},
+    )
+    assert rejected.status_code == 403
+    assert rejected.json()["error"]["code"] == "PINGCODE_IDENTITY_FORBIDDEN"
+    message = rejected.json()["error"]["message"]
+    assert "access_token" in message
+    assert "个人身份读取" in message
+    assert "绑定" in message
+    assert unbound_token not in rejected.text
+    assert client.get("/api/session").json()["authenticated"] is False
+
+
+def test_relation_delivery_mode_syncs_native_feature_story_relations(client, monkeypatch):
+    class RelationPingCodeClient(FakePingCodeClient):
+        async def list_workitem_relations(self, workitem_id):
+            if workitem_id == "demo-wi-nova-201":
+                return [
+                    {
+                        "id": "demo-workitem-rel-1",
+                        "relation_type": "relate",
+                        "target_work_item": {"id": "demo-wi-orbit-301"},
+                    }
+                ]
+            return []
+
+    monkeypatch.setattr(main_module, "PingCodeClient", RelationPingCodeClient)
+    base_url = "https://pingcode.corp.test"
+    setup = client.post(
+        "/api/setup/connect",
+        json={"token": FakePingCodeClient.valid_token, "base_url": base_url},
+    )
+    assert setup.status_code == 200, setup.text
+    setup_body = setup.json()
+    headers = {"X-CSRF-Token": setup_body["csrf_token"]}
+    team_id = setup_body["active_team"]["id"]
+    settings = {
+        **FakePingCodeClient.payload["settings"],
+        "delivery_mode": "relation",
+    }
+    for child in settings["child_projects"]:
+        child["story_type_ids"] = list(child["story_type_ids"])
+        child["task_type_ids"] = list(child["task_type_ids"])
+    assert client.put("/api/settings", json=settings, headers=headers).status_code == 200
+    assert client.post("/api/sync", headers=headers).status_code == 200
+    assert client.get("/api/links").json()["count"] == 0
+
+    db = client.app.state.db
+    team = db.get_team(team_id)
+    assert team is not None
+    stored = db.list_workitem_relations(team["workspace_key"])
+    assert [
+        (row["source_id"], row["target_id"], row["relation_type"]) for row in stored
+    ] == [("demo-wi-nova-201", "demo-wi-orbit-301", "relate")]
+
+    board_response = client.get("/api/board?view=quarter&period=2026-Q4")
+    assert board_response.status_code == 200, board_response.text
+    board = board_response.json()
+    assert board["delivery_mode"] == "relation"
+
+    def walk(nodes):
+        for node in nodes:
+            yield node
+            yield from walk(node.get("children", []))
+
+    nodes = list(walk(board["requirements"]))
+    feature = next(node for node in nodes if node["key"] == "NOVA-201")
+    assert any(child["key"] == "ORBIT-301" for child in feature["children"])
+
+
+def test_syncs_project_sprints_and_uses_them_for_iteration_checks(client, monkeypatch):
+    class SprintPingCodeClient(FakePingCodeClient):
+        async def list_sprints(self, project_id):
+            sprints: dict[str, dict] = {}
+            for item in self.payload["workitems"]:
+                if item["project"]["id"] != project_id:
+                    continue
+                sprint = item.get("sprint")
+                if isinstance(sprint, dict) and sprint.get("id"):
+                    sprints[str(sprint["id"])] = sprint
+            return list(sprints.values())
+
+    monkeypatch.setattr(main_module, "PingCodeClient", SprintPingCodeClient)
+    base_url = "https://pingcode.corp.test"
+    setup = client.post(
+        "/api/setup/connect",
+        json={"token": FakePingCodeClient.valid_token, "base_url": base_url},
+    )
+    assert setup.status_code == 200, setup.text
+    setup_body = setup.json()
+    headers = {"X-CSRF-Token": setup_body["csrf_token"]}
+    team_id = setup_body["active_team"]["id"]
+    settings = FakePingCodeClient.payload["settings"]
+    assert client.put("/api/settings", json=settings, headers=headers).status_code == 200
+    assert client.post("/api/sync", headers=headers).status_code == 200
+    for feature_id, story_id in FakePingCodeClient.payload["links"]:
+        assert (
+            client.post(
+                "/api/links",
+                json={"feature_id": feature_id, "story_id": story_id},
+                headers=headers,
+            ).status_code
+            == 200
+        )
+
+    db = client.app.state.db
+    team = db.get_team(team_id)
+    assert team is not None
+    assert len(db.list_sprints(team["workspace_key"])) >= 2
+
+    # On 2026-12-26 the real planning default is 2027 Q1 (preparation window).
+    default_board = client.get("/api/board")
+    assert default_board.status_code == 200, default_board.text
+    assert default_board.json()["scope"]["period_id"] == "2027-Q1"
+
+    board = client.get("/api/board?view=quarter&period=2026-Q4").json()
+    assert board["summary"]["issue_counts"]["iteration"] == 11
+    assert board["summary"]["issue_counts"]["error"] == 28
+    iteration_issues = [
+        issue for issue in board["issues"] if issue["category"] == "iteration"
+    ]
+    assert {issue["rule"] for issue in iteration_issues} == {
+        "SPRINT_ASSIGNMENT_MISMATCH",
+        "SPRINT_NOT_ASSIGNED",
+        "SPRINT_EXPECTED_NOT_FOUND",
+    }
+    assert all("期望迭代" in issue["message"] for issue in iteration_issues)
+
+
+def test_delivery_mode_migration_preserves_existing_local_links(tmp_path):
+    db = Database(tmp_path / "traceboard.sqlite3")
+    db.ensure_workspace("pc:legacy")
+    db.save_settings("pc:legacy", {"parent_project_id": "p"})
+    assert db.add_link(
+        "pc:legacy",
+        "feature-1",
+        "story-1",
+        "owner",
+        "Owner",
+        "2026-01-01T00:00:00+00:00",
+    )
+    db.ensure_workspace("pc:fresh")
+    db.save_settings("pc:fresh", {"parent_project_id": "p"})
+
+    db.migrate_delivery_modes()
+
+    legacy = db.get_settings("pc:legacy")
+    fresh = db.get_settings("pc:fresh")
+    assert legacy is not None and legacy["delivery_mode"] == "local"
+    assert fresh is not None and fresh["delivery_mode"] == "relation"
 
 
 def test_refresh_job_endpoints_report_progress_and_finish(fixed_demo, client):

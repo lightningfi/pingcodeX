@@ -26,6 +26,7 @@ export const CATEGORY_LABEL: Record<IssueCategory, string> = {
   estimate: "预估工时",
   traceability: "追溯完整度",
   delivery: "交付闭环",
+  iteration: "迭代设置",
 };
 
 export const CATEGORY_SINGLE_LABEL: Record<IssueCategory, string> = {
@@ -34,6 +35,7 @@ export const CATEGORY_SINGLE_LABEL: Record<IssueCategory, string> = {
   estimate: "工时未登记",
   traceability: "追溯断点",
   delivery: "拆分不闭环",
+  iteration: "迭代设置不合理",
 };
 
 export const VIEW_LABEL: Record<ViewKind, string> = {
@@ -208,4 +210,12 @@ export function isPeriodActive(view: ViewKind, periodId: string | null, periods:
     return periodId === `${today.getFullYear()}-Q${Math.floor(today.getMonth() / 3) + 1}`;
   }
   return periods.sprints.some((period) => period.id === periodId && period.status === "active");
+}
+
+export function nextQuarterIdFromDay(day: string | null | undefined): string | null {
+  const match = /^(\d{4})-(\d{2})/.exec(day || "");
+  if (!match) return null;
+  const year = Number(match[1]);
+  const quarter = Math.floor((Number(match[2]) - 1) / 3) + 1;
+  return quarter === 4 ? `${year + 1}-Q1` : `${year}-Q${quarter + 1}`;
 }

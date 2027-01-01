@@ -18,8 +18,12 @@ CATEGORY_ORDER = {
     "estimate": 2,
     "traceability": 3,
     "delivery": 4,
+    "iteration": 5,
 }
 SEVERITY_ORDER = {"error": 0, "warning": 1, "info": 2}
+AUTO_CAPACITY_HOURS_PER_DAY = 8.0
+AUTO_CAPACITY_WORKDAYS = 5
+PLAN_PREPARATION_LEAD_DAYS = 30
 
 
 def quarter_bounds(day: date) -> tuple[date, date]:
@@ -35,6 +39,25 @@ def quarter_bounds(day: date) -> tuple[date, date]:
 
 def quarter_id(day: date) -> str:
     return f"{day.year}-Q{(day.month - 1) // 3 + 1}"
+
+
+def preferred_quarter_id(today: date) -> str:
+    """Default to the next quarter during its preparation window."""
+
+    _, quarter_end = quarter_bounds(today)
+    if (quarter_end - today).days <= PLAN_PREPARATION_LEAD_DAYS:
+        return quarter_id(quarter_end + timedelta(days=1))
+    return quarter_id(today)
+
+
+def _workday_count(start: date, end: date) -> int:
+    if end < start:
+        return 0
+    return sum(
+        1
+        for offset in range((end - start).days + 1)
+        if (start + timedelta(days=offset)).weekday() < AUTO_CAPACITY_WORKDAYS
+    )
 
 
 def _quarter_bounds_by_index(index: int) -> tuple[int, int, date, date]:
@@ -200,7 +223,10 @@ def _sort_issues(issues: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def _build_periods(
-    items: list[dict[str, Any]], tz: ZoneInfo, today: date
+    items: list[dict[str, Any]],
+    tz: ZoneInfo,
+    today: date,
+    project_sprints: list[dict[str, Any]] | None = None,
 ) -> dict[str, list[dict[str, Any]]]:
     """Build quarter options and cross-project sprint cycles (grouped by dates)."""
 
@@ -216,6 +242,15 @@ def _build_periods(
             if value:
                 quarter_map[quarter_id(value)] = quarter_bounds(value)
         sprint = item.get("sprint") if isinstance(item.get("sprint"), dict) else {}
+        for key in ("start", "due"):
+            value = _date_from_ref(sprint.get(key), tz)
+            if value:
+                quarter_map[quarter_id(value)] = quarter_bounds(value)
+
+    for row in project_sprints or []:
+        if not isinstance(row, dict):
+            continue
+        sprint = row.get("payload") if isinstance(row.get("payload"), dict) else row
         for key in ("start", "due"):
             value = _date_from_ref(sprint.get(key), tz)
             if value:
@@ -249,6 +284,37 @@ def _build_periods(
         group["names"][str(sprint.get("name") or "未命名迭代")] += 1
         group["sprint_ids"].add(str(sprint["id"]))
         group["project_ids"].add(_project_of(item)["id"])
+        if sprint.get("status"):
+            group["statuses"].add(str(sprint["status"]))
+    for row in project_sprints or []:
+        if not isinstance(row, dict):
+            continue
+        sprint = row.get("payload") if isinstance(row.get("payload"), dict) else row
+        if not isinstance(sprint, dict) or not sprint.get("id"):
+            continue
+        start = _date_from_ref(sprint.get("start"), tz)
+        due = _date_from_ref(sprint.get("due"), tz)
+        if not start or not due or due < start:
+            continue
+        key = (start.isoformat(), due.isoformat())
+        group = groups.setdefault(
+            key,
+            {
+                "names": Counter(),
+                "sprint_ids": set(),
+                "project_ids": set(),
+                "statuses": set(),
+            },
+        )
+        group["names"][str(sprint.get("name") or "未命名迭代")] += 1
+        group["sprint_ids"].add(str(sprint["id"]))
+        project_id = str(
+            row.get("project_id")
+            or (sprint.get("project") or {}).get("id")
+            or ""
+        )
+        if project_id:
+            group["project_ids"].add(project_id)
         if sprint.get("status"):
             group["statuses"].add(str(sprint["status"]))
 
@@ -306,6 +372,7 @@ def _empty_summary() -> dict[str, Any]:
             "estimate": 0,
             "traceability": 0,
             "delivery": 0,
+            "iteration": 0,
             "error": 0,
             "warning": 0,
         },
@@ -315,6 +382,7 @@ def _empty_summary() -> dict[str, Any]:
             "estimate": 0,
             "traceability": 0,
             "delivery": 0,
+            "iteration": 0,
         },
         "assignee": {"assigned": 0, "missing": 0, "rate": 1.0},
         "estimate": {
@@ -354,6 +422,9 @@ def build_board(
     ship_ideas: list[dict[str, Any]] | None = None,
     ship_tickets: list[dict[str, Any]] | None = None,
     ship_relations: list[dict[str, Any]] | None = None,
+    workitem_relations: list[dict[str, Any]] | None = None,
+    project_sprints: list[dict[str, Any]] | None = None,
+    prefer_planned_quarter: bool = True,
 ) -> dict[str, Any]:
     """Build the plan board for a quarter or a cross-project sprint window.
 
@@ -458,7 +529,12 @@ def build_board(
             )
             idea_ids.add(idea_id)
 
-    periods = _build_periods([*items, *idea_synthetics], tz, current_day)
+    periods = _build_periods(
+        [*items, *idea_synthetics],
+        tz,
+        current_day,
+        project_sprints=project_sprints,
+    )
 
     # ---------------------------------------------------------- resolve scope
     scope: dict[str, Any] = {
@@ -488,12 +564,20 @@ def build_board(
                 end=end_day.isoformat(),
             )
         else:
-            period_id = quarter_id(current_day)
+            period_id = (
+                preferred_quarter_id(current_day)
+                if prefer_planned_quarter
+                else quarter_id(current_day)
+            )
             candidate = next((p for p in periods["quarters"] if p["id"] == period_id), None)
             if candidate is None:
-                start_day, end_day = quarter_bounds(current_day)
+                match = QUARTER_RE.fullmatch(period_id)
+                assert match is not None
+                year, q_num = int(match.group(1)), int(match.group(2))
+                start_day = date(year, (q_num - 1) * 3 + 1, 1)
+                end_day = quarter_bounds(start_day)[1]
                 candidate = _quarter_period(
-                    current_day.year, (current_day.month - 1) // 3 + 1, start_day, end_day
+                    year, q_num, start_day, end_day
                 )
             scope.update(
                 period_id=candidate["id"],
@@ -538,6 +622,7 @@ def build_board(
     if start_day is None or end_day is None:
         return {
             "scope": scope,
+            "delivery_mode": cfg.delivery_mode,
             "generated_at": generated_at,
             "synced_at": synced_at,
             "timezone": timezone_name,
@@ -607,6 +692,38 @@ def build_board(
         for item_id, item in by_id.items()
     }
 
+    project_sprint_windows: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for row in project_sprints or []:
+        if not isinstance(row, dict):
+            continue
+        payload = row.get("payload") if isinstance(row.get("payload"), dict) else row
+        sprint_id = str(row.get("sprint_id") or payload.get("id") or "")
+        project_id = str(
+            row.get("project_id")
+            or (payload.get("project") or {}).get("id")
+            or ""
+        )
+        start = _date_from_ref(payload.get("start"), tz)
+        due = _date_from_ref(payload.get("due"), tz)
+        if not sprint_id or not project_id or not start or not due or due < start:
+            continue
+        workdays = _workday_count(start, due)
+        project_sprint_windows[project_id].append(
+            {
+                "id": sprint_id,
+                "project_id": project_id,
+                "name": str(payload.get("name") or "未命名迭代"),
+                "start": start,
+                "due": due,
+                "workdays": workdays,
+                "capacity_hours": round(workdays * AUTO_CAPACITY_HOURS_PER_DAY, 2),
+            }
+        )
+    for project_id in project_sprint_windows:
+        project_sprint_windows[project_id].sort(
+            key=lambda item: (item["start"], item["due"], item["name"], item["id"])
+        )
+
     def sort_item_ids(ids: list[str]) -> list[str]:
         def key(item_id: str) -> tuple[Any, ...]:
             start, due = date_cache[item_id]
@@ -651,19 +768,54 @@ def build_board(
 
     descendant_cache = {item_id: native_descendants(item_id) for item_id in by_id}
 
-    # ------------------------------------------------------------- valid links
+    # ----------------------------------------------------- delivery feature edges
+    # The configured mode decides how features connect to delivery stories:
+    # PingCode work-item "relate", cross-project parent/child work items, or
+    # the legacy manually maintained local links.
     links_by_feature: dict[str, list[str]] = defaultdict(list)
     valid_link_pairs: set[tuple[str, str]] = set()
-    for link in links:
-        feature_id = link.get("feature_id")
-        story_id = link.get("story_id")
-        if not isinstance(feature_id, str) or not isinstance(story_id, str):
-            continue
-        if feature_id not in by_id or story_id not in by_id:
-            continue
-        if role_of(feature_id) != "feature" or role_of(story_id) != "story":
-            continue
-        valid_link_pairs.add((feature_id, story_id))
+    if cfg.delivery_mode == "local":
+        for link in links:
+            feature_id = link.get("feature_id")
+            story_id = link.get("story_id")
+            if not isinstance(feature_id, str) or not isinstance(story_id, str):
+                continue
+            if feature_id not in by_id or story_id not in by_id:
+                continue
+            if role_of(feature_id) != "feature" or role_of(story_id) != "story":
+                continue
+            valid_link_pairs.add((feature_id, story_id))
+    elif cfg.delivery_mode == "parent":
+        for story_id, item in by_id.items():
+            if role_of(story_id) != "story":
+                continue
+            feature_id = str(item.get("parent_id") or "")
+            if (
+                feature_id
+                and feature_id in by_id
+                and role_of(feature_id) == "feature"
+            ):
+                valid_link_pairs.add((feature_id, story_id))
+    else:
+        for relation in workitem_relations or []:
+            if not isinstance(relation, dict):
+                continue
+            if str(relation.get("relation_type") or "relate") != "relate":
+                continue
+            feature_id = str(
+                relation.get("source_id")
+                or relation.get("feature_id")
+                or relation.get("principal_id")
+                or ""
+            )
+            story_id = str(
+                relation.get("target_id") or relation.get("story_id") or ""
+            )
+            if feature_id not in by_id or story_id not in by_id:
+                continue
+            if role_of(feature_id) != "feature" or role_of(story_id) != "story":
+                continue
+            valid_link_pairs.add((feature_id, story_id))
     for feature_id, story_id in valid_link_pairs:
         links_by_feature[feature_id].append(story_id)
     for feature_id in list(links_by_feature):
@@ -1047,6 +1199,141 @@ def build_board(
                     f"{_label(item)}下没有任务，交付拆解尚不完整。",
                 )
 
+    # ------------------------------------------ iteration assignment checks
+    def current_sprint(item_id: str) -> tuple[str | None, str | None]:
+        sprint = by_id[item_id].get("sprint")
+        if isinstance(sprint, dict) and sprint.get("id"):
+            return (
+                str(sprint["id"]),
+                str(sprint.get("name") or "未命名迭代"),
+            )
+        return None, None
+
+    def overlap_days(
+        start: date | None,
+        due: date | None,
+        window: dict[str, Any],
+    ) -> int:
+        if start is None or due is None or due < start:
+            return 0
+        left = max(start, window["start"])
+        right = min(due, window["due"])
+        return max(0, (right - left).days + 1)
+
+    def date_expected_sprint(item_id: str) -> dict[str, Any] | None:
+        start, due = date_cache[item_id]
+        project_id = project_by_id[item_id]["id"]
+        windows = project_sprint_windows.get(project_id, [])
+        if not start or not due or due < start or not windows:
+            return None
+        overlaps = [
+            (overlap_days(start, due, window), window)
+            for window in windows
+            if overlap_days(start, due, window) > 0
+        ]
+        if not overlaps:
+            return None
+        overlaps.sort(
+            key=lambda pair: (-pair[0], pair[1]["start"], pair[1]["name"])
+        )
+        return overlaps[0][1]
+
+    def story_expected_sprint(item_id: str) -> dict[str, Any] | None:
+        start, due = date_cache[item_id]
+        project_id = project_by_id[item_id]["id"]
+        windows = project_sprint_windows.get(project_id, [])
+        if not start or not due or due < start or not windows:
+            return None
+        assigned_id, _ = current_sprint(item_id)
+        if assigned_id:
+            assigned = next(
+                (window for window in windows if window["id"] == assigned_id),
+                None,
+            )
+            if assigned is not None and overlap_days(start, due, assigned) > 0:
+                return assigned
+        return date_expected_sprint(item_id)
+
+    story_expected = {
+        story_id: story_expected_sprint(story_id) for story_id in story_ids
+    }
+
+    def task_expected_sprint(item_id: str) -> dict[str, Any] | None:
+        for ancestor_id in ancestor_cache.get(item_id, []):
+            if role_of(ancestor_id) != "story":
+                continue
+            expected = story_expected.get(ancestor_id)
+            if expected is not None:
+                return expected
+            break
+        return date_expected_sprint(item_id)
+
+    def sprint_expected_text(window: dict[str, Any]) -> str:
+        project = project_catalog.get(window["project_id"], {})
+        project_name = str(
+            project.get("name")
+            or project.get("identifier")
+            or window["project_id"]
+        )
+        return (
+            f"{project_name} / {window['name']}"
+            f"（{window['start'].isoformat()} 至 {window['due'].isoformat()}，"
+            f"{window['workdays']} 个工作日 / {window['capacity_hours']:g}h）"
+        )
+
+    delivery_project_ids = {child.project_id for child in cfg.child_projects}
+    for item_id in sorted(check_ids):
+        role = role_of(item_id)
+        if role not in {"story", "task"}:
+            continue
+        project_id = project_by_id[item_id]["id"]
+        if project_id not in delivery_project_ids:
+            continue
+        windows = project_sprint_windows.get(project_id, [])
+        if not windows:
+            continue
+        item = by_id[item_id]
+        start, due = date_cache[item_id]
+        expected = (
+            story_expected.get(item_id)
+            if role == "story"
+            else task_expected_sprint(item_id)
+        )
+        assigned_id, assigned_name = current_sprint(item_id)
+        if expected is None:
+            if start and due and due >= start:
+                register_item_issue(
+                    item_id,
+                    "SPRINT_EXPECTED_NOT_FOUND",
+                    "iteration",
+                    "error",
+                    "没有匹配的迭代",
+                    f"{_label(item)}的计划日期未落在交付项目"
+                    f"「{project_by_id[item_id]['name']}」的任何迭代窗口内，"
+                    "无法确定期望迭代。",
+                )
+            continue
+        expected_text = sprint_expected_text(expected)
+        if assigned_id is None:
+            register_item_issue(
+                item_id,
+                "SPRINT_NOT_ASSIGNED",
+                "iteration",
+                "error",
+                "未设置迭代",
+                f"{_label(item)}未设置迭代；期望迭代：{expected_text}。",
+            )
+        elif assigned_id != expected["id"]:
+            register_item_issue(
+                item_id,
+                "SPRINT_ASSIGNMENT_MISMATCH",
+                "iteration",
+                "error",
+                "迭代设置不合理",
+                f"{_label(item)}当前迭代为「{assigned_name}」，"
+                f"期望迭代：{expected_text}。",
+            )
+
     # ----------------------------------------- quarter: delivery rollup checks
     # No product-level target hours: roll up direct children by feature/story.
     delivery_rollup: dict[str, dict[str, Any]] = {}
@@ -1307,6 +1594,7 @@ def build_board(
             "estimate": category_counts.get("estimate", 0),
             "traceability": category_counts.get("traceability", 0),
             "delivery": category_counts.get("delivery", 0),
+            "iteration": category_counts.get("iteration", 0),
             "error": severity_counts.get("error", 0),
             "warning": severity_counts.get("warning", 0),
         },
@@ -1316,6 +1604,7 @@ def build_board(
             "estimate": len(affected.get("estimate", set())),
             "traceability": len(affected.get("traceability", set())),
             "delivery": len(affected.get("delivery", set())),
+            "iteration": len(affected.get("iteration", set())),
         },
         "assignee": {
             "assigned": assigned_count,
@@ -1380,19 +1669,15 @@ def build_board(
     sprint_load: dict[str, Any] | None = None
     if view == "sprint" and start_day is not None and end_day is not None:
         standards = {
-            "capacity_hours_per_day": cfg.capacity_hours_per_day,
-            "capacity_workdays_per_week": cfg.capacity_workdays_per_week,
+            "capacity_hours_per_day": AUTO_CAPACITY_HOURS_PER_DAY,
+            "capacity_workdays_per_week": AUTO_CAPACITY_WORKDAYS,
+            "capacity_source": "iteration",
             "capacity_near_percent": cfg.capacity_near_percent,
             "capacity_over_percent": cfg.capacity_over_percent,
             "estimate_under_percent": cfg.estimate_under_percent,
         }
-        workday_count = 0
-        cursor = start_day
-        while cursor <= end_day:
-            if cursor.weekday() < cfg.capacity_workdays_per_week:
-                workday_count += 1
-            cursor += timedelta(days=1)
-        capacity_hours = round(workday_count * cfg.capacity_hours_per_day, 2)
+        workday_count = _workday_count(start_day, end_day)
+        capacity_hours = round(workday_count * AUTO_CAPACITY_HOURS_PER_DAY, 2)
         member_loads: dict[str, dict[str, Any]] = {}
         for item_id in sorted(check_ids):
             item = by_id[item_id]
@@ -1473,8 +1758,9 @@ def build_board(
         }
 
     return {
-        "scope": scope,
-        "generated_at": generated_at,
+  "scope": scope,
+  "delivery_mode": cfg.delivery_mode,
+  "generated_at": generated_at,
         "synced_at": synced_at,
         "timezone": timezone_name,
         "today": current_day.isoformat(),

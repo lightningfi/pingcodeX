@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import time
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -212,6 +213,14 @@ class PingCodeClient:
 
     async def list_workitems(self, project_id: str) -> list[dict[str, Any]]:
         return await self.get_all("/v2/pjm/workitems", {"project_id": project_id})
+
+    async def list_workitem_relations(self, workitem_id: str) -> list[dict[str, Any]]:
+        """Read only PingCode's standard "关联" (relate) work-item relations."""
+
+        return await self.get_all(
+            f"/v1/project/work_items/{quote(workitem_id, safe='')}/relations",
+            {"relation_type": "relate"},
+        )
 
     async def list_sprints(self, project_id: str) -> list[dict[str, Any]]:
         return await self.get_all("/v2/pjm/sprints", {"project_id": project_id})

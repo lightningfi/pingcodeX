@@ -98,6 +98,7 @@
 - 构建机重新构建前端：先解压缓存（若来自发布 zip）`tar -xzf vendor/npm-cache.tar.gz -C vendor`，再执行 `cd frontend && npm ci --offline --cache ../vendor/npm-cache && npm run build`。
 - Windows 离线验证：已在全新 venv 执行 `pip install --no-index --find-links vendor/wheels-win -r backend/requirements.lock`，`pip check` 无损坏依赖；Linux wheels 通过 `pip download --platform manylinux2014_x86_64 --python-version 311 --implementation cp --abi cp311 --no-deps -r requirements-dev.lock` 采集（未在 Linux 实机执行，容器/原生 Linux 首次部署时按 DEPLOYMENT 的 smoke test 验证）。
 - npm 离线验证：已在本机执行 `npm ci --offline --cache ../vendor/npm-cache` 成功重装 71 个实际安装包。
+- Windows 一键入口：`start-traceboard.bat` 调用 `scripts/one-click.ps1`。仅在机器上找不到 64 位 Python 3.11 时，联网下载并校验官方 Python 3.11.9 安装包（SHA256 `5ee42c4eee1e6b4464bb23722f90b45303f79442df63083f05322f1785f5fdde`）；Python 运行时依赖本身始终优先从 `vendor/wheels-win` 离线安装。使用 `-Offline` 可完全禁止下载。
 
 ## 4. 不在依赖清单中的东西（有意为之）
 

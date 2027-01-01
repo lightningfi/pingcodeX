@@ -106,7 +106,7 @@ export function NodeInspector({ node, onClose, onManageLinks }: NodeInspectorPro
                 onClick={() => onManageLinks(node)}
               >
                 <Link2 size={16} aria-hidden="true" />
-                {node.role === "feature" ? "管理关联故事" : "管理故事关联"}
+                配置交付关系
               </button>
             ) : null}
             <button type="button" className="btn btn-primary" onClick={onClose}>
@@ -304,7 +304,7 @@ export function NodeInspector({ node, onClose, onManageLinks }: NodeInspectorPro
                   {node.role === "requirement" && isIdea
                     ? "产品需求来自 PingCode 产品管理，由来源工单转化而来；下方特性通过 PingCode 原生「产品需求 ↔ 工作项」关联挂接。"
                     : node.link_kind === "portfolio"
-                      ? "该用户故事通过 Traceboard 本地交付关联挂载到当前特性，不会写入 PingCode 的父子关系。"
+                      ? "该用户故事通过当前团队配置的交付关系来源挂载到当前特性（PingCode 关联、子工作项或本地手工关联）。"
                       : node.link_kind === "idea"
                         ? "该特性通过 PingCode 原生「产品需求 ↔ 工作项」关联挂接到当前产品需求，可在 PingCode 维护。"
                         : node.link_kind === "native"

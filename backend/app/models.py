@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -41,10 +42,12 @@ class WorkspaceSettings(BaseModel):
     requirement_type_ids: list[str] = Field(default_factory=list)
     feature_type_ids: list[str] = Field(min_length=1)
     child_projects: list[ChildProjectConfig] = Field(min_length=1)
+    # How a feature is connected to delivery-project stories:
+    # relation = PingCode work-item "relate" relation, parent = child work item,
+    # local = Traceboard's legacy manually maintained links.
+    delivery_mode: Literal["relation", "parent", "local"] = "relation"
     # Planning-check standards (local Traceboard assumptions; never written
     # back to PingCode). Sprint load counts leaf tasks only.
-    capacity_hours_per_day: float = Field(default=8.0, ge=1, le=24)
-    capacity_workdays_per_week: int = Field(default=5, ge=1, le=7)
     capacity_near_percent: int = Field(default=90, ge=1, le=200)
     capacity_over_percent: int = Field(default=100, ge=1, le=200)
     estimate_under_percent: int = Field(default=95, ge=1, le=100)
@@ -94,6 +97,47 @@ class WorkspaceSettings(BaseModel):
 class LinkCreate(BaseModel):
     feature_id: str = Field(min_length=1, max_length=128)
     story_id: str = Field(min_length=1, max_length=128)
+
+
+def normalise_team_key(value: str) -> str:
+    """Case/space/hyphen-insensitive key used to resolve /board/<name>."""
+
+    return re.sub(r"[\s_-]+", "", value.strip().casefold())
+
+
+class TeamCreate(BaseModel):
+    """A team owns its own configuration, cache, links and whiteboard."""
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    name: str = Field(min_length=1, max_length=60)
+    description: str = Field(default="", max_length=200)
+
+    @field_validator("name")
+    @classmethod
+    def _safe_name(cls, value: str) -> str:
+        cleaned = re.sub(r"\s+", " ", value).strip()
+        if not cleaned:
+            raise ValueError("团队名称不能为空")
+        if re.search(r"[/\\?#\x00-\x1f]", cleaned):
+            raise ValueError("团队名称不能包含 / \\ ? # 等路径字符")
+        if not normalise_team_key(cleaned):
+            raise ValueError("团队名称不能只包含空白或符号")
+        return cleaned
+
+    @field_validator("description")
+    @classmethod
+    def _clean_description(cls, value: str) -> str:
+        return re.sub(r"\s+", " ", value).strip()
+
+class TeamSwitch(BaseModel):
+    team_id: str = Field(min_length=1, max_length=128)
+
+
+class TeamCredentialUpdate(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    token: str = Field(min_length=8, max_length=4096)
 
 
 class WhiteboardSave(BaseModel):

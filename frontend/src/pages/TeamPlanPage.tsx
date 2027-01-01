@@ -24,10 +24,10 @@ import { ApiError, api, errorMessage } from "../api";
 import { NodeInspector } from "../components/NodeInspector";
 import { useRefreshSync } from "../components/RefreshSync";
 import type {
-  AuthSession,
   BoardResponse,
   Issue,
   PlanNode,
+  SessionInfo,
   ViewKind,
 } from "../types";
 import {
@@ -38,15 +38,18 @@ import {
   formatSyncTime,
   initials,
   isPeriodActive,
+  nextQuarterIdFromDay,
   ROLE_SHORT,
   shortCycleDate,
 } from "../utils";
 
 interface TeamPlanPageProps {
-  session: AuthSession;
+  session: SessionInfo;
   onSessionRefresh: () => Promise<void>;
   onSessionExpired: (message: string) => void;
   dataRevision?: number;
+  developerMode?: boolean;
+  readOnly?: boolean;
 }
 
 const DAY_MS = 86_400_000;
@@ -123,29 +126,10 @@ function inSprint(node: PlanNode, sprintIds: Set<string>): boolean {
   return Boolean(sprintId && sprintIds.has(sprintId));
 }
 
-function planRecords(board: BoardResponse): TimelineRecord[] {
-  const start = parseDay(board.scope.start);
-  const end = parseDay(board.scope.end);
-  if (start === null || end === null) return [];
-  return flattenWorkitems(board).filter((record) => overlapsWindow(record.node, start, end));
-}
-
 function sprintRecords(board: BoardResponse): TimelineRecord[] {
   const sprintIds = new Set(board.scope.sprint_ids);
   if (sprintIds.size === 0) return [];
   return flattenWorkitems(board).filter((record) => inSprint(record.node, sprintIds));
-}
-
-function nextQuarterId(board: BoardResponse): string | null {
-  const today = parseDay(board.today);
-  if (today === null) return null;
-  const upcoming = board.periods.quarters
-    .filter((quarter) => {
-      const start = parseDay(quarter.start);
-      return start !== null && start > today && start - today <= 130 * DAY_MS;
-    })
-    .sort((left, right) => left.start.localeCompare(right.start));
-  return upcoming[0]?.id ?? null;
 }
 
 function buildColumns(view: ViewKind, startMs: number, endMs: number): TimelineColumn[] {
@@ -227,9 +211,9 @@ function sortRecords(records: TimelineRecord[]): TimelineRecord[] {
   });
 }
 
-function writeUrl(view: ViewKind, period: string, person: string): void {
+function writeUrl(view: ViewKind, period: string, person: string, pathname = "/team"): void {
   const url = new URL(window.location.href);
-  url.pathname = "/team";
+  url.pathname = pathname;
   url.searchParams.set("view", view);
   if (period) url.searchParams.set("period", period);
   else url.searchParams.delete("period");
@@ -1734,13 +1718,18 @@ function TeamQuarterOverview({
 export function TeamPlanPage({
   onSessionExpired,
   dataRevision = 0,
+  developerMode = false,
+  readOnly = false,
 }: TeamPlanPageProps) {
   const navigate = useNavigate();
-  const { active: refreshJob, starting: refreshStarting, startRefresh } = useRefreshSync();
+  const { active: refreshJob, starting: refreshStarting, startRefresh, canRefresh } =
+    useRefreshSync();
   const syncing = Boolean(refreshJob) || refreshStarting;
   const initial = useMemo(() => new URLSearchParams(window.location.search), []);
   const [view, setView] = useState<ViewKind>(initial.get("view") === "sprint" ? "sprint" : "quarter");
-  const [planMode, setPlanMode] = useState<"team" | "personal">("team");
+  const [planMode, setPlanMode] = useState<"team" | "personal">(
+    developerMode ? "personal" : "team",
+  );
   const [period, setPeriod] = useState(initial.get("period") || "");
   const [person, setPerson] = useState(initial.get("person") || "all");
   const [board, setBoard] = useState<BoardResponse | null>(null);
@@ -1761,29 +1750,15 @@ export function TeamPlanPage({
     setLoading(true);
     setLoadError(null);
     try {
-      let response: BoardResponse;
-      if (view === "quarter" && !period) {
-        // Default ("Plan") should be the richer planning quarter: for the real
-        // RND workspace that is 2027 Q1, while the shorter demo stays on its
-        // active 2026 Q4. Compare current and next quarter by scheduled bars.
-        const current = await api.board("quarter");
-        let chosen = current;
-        const nextId = nextQuarterId(current);
-        if (nextId) {
-          try {
-            const next = await api.board("quarter", nextId);
-            if (planRecords(next).length > planRecords(current).length) chosen = next;
-          } catch {
-            // Keep the current quarter when the next one cannot be loaded.
-          }
-        }
-        response = chosen;
-      } else {
-        response = await api.board(view, period || undefined);
-      }
+      const response = await api.board(view, period || undefined);
       if (seq !== requestSeq.current) return;
       setBoard(response);
-      writeUrl(view, response.scope.period_id || "", personRef.current);
+      writeUrl(
+        view,
+        response.scope.period_id || "",
+        personRef.current,
+        developerMode ? "/developer" : "/team",
+      );
     } catch (err) {
       if (seq !== requestSeq.current) return;
       if (err instanceof ApiError && err.status === 401) {
@@ -1800,7 +1775,7 @@ export function TeamPlanPage({
       if (seq === requestSeq.current) setLoading(false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [onSessionExpired, period, view]);
+  }, [developerMode, onSessionExpired, period, view]);
 
   useEffect(() => {
     void load();
@@ -1898,17 +1873,21 @@ export function TeamPlanPage({
   const axisLabel = view === "quarter" ? "季度时间轴（按周）" : "Sprint 时间轴（按天）";
   const activeCycle = board?.periods.sprints.find((cycle) => cycle.id === board.scope.period_id);
   const isCurrent = board ? isPeriodActive(view, board.scope.period_id, board.periods) : false;
+  const nextQuarter =
+    board && view === "quarter"
+      ? board.scope.period_id === nextQuarterIdFromDay(board.today)
+      : false;
 
   const changeView = (nextView: ViewKind) => {
     if (nextView === view) return;
-    if (nextView === "quarter") setPlanMode("team");
+    if (nextView === "quarter" && !developerMode) setPlanMode("team");
     setView(nextView);
     setPeriod("");
     setSearchText("");
     setOnlyIssues(false);
     setCollapsedLanes(new Set());
     setSelectedNode(null);
-    writeUrl(nextView, "", person);
+    writeUrl(nextView, "", person, developerMode ? "/developer" : "/team");
   };
 
   const changePeriod = (value: string) => {
@@ -1916,13 +1895,13 @@ export function TeamPlanPage({
     setSearchText("");
     setOnlyIssues(false);
     setCollapsedLanes(new Set());
-    writeUrl(view, value, person);
+    writeUrl(view, value, person, developerMode ? "/developer" : "/team");
   };
 
   const changePerson = (value: string) => {
     setPerson(value);
     setCollapsedLanes(new Set());
-    writeUrl(view, board?.scope.period_id || period, value);
+    writeUrl(view, board?.scope.period_id || period, value, developerMode ? "/developer" : "/team");
   };
 
   const clearFilters = () => {
@@ -1930,7 +1909,7 @@ export function TeamPlanPage({
     setSearchText("");
     setOnlyIssues(false);
     setCollapsedLanes(new Set());
-    writeUrl(view, board?.scope.period_id || period, "all");
+    writeUrl(view, board?.scope.period_id || period, "all", developerMode ? "/developer" : "/team");
   };
 
   const toggleLane = (laneId: string) => {
@@ -1948,11 +1927,16 @@ export function TeamPlanPage({
   };
 
   const handleSync = async () => {
+    if (!canRefresh) return;
     await startRefresh();
   };
 
   const handleManageLinks = (node: PlanNode) => {
     setSelectedNode(null);
+    if (board?.delivery_mode !== "local") {
+      navigate("/settings#delivery-relations");
+      return;
+    }
     const param = node.role === "feature" ? "feature" : "story";
     navigate(`/links?${param}=${encodeURIComponent(node.id)}`);
   };
@@ -2172,7 +2156,7 @@ export function TeamPlanPage({
       : person === "unassigned"
         ? "未分配"
         : board.people.find((entry) => entry.id === person)?.name || "所选成员";
-  const teamMode = view === "quarter" && planMode === "team";
+  const teamMode = !developerMode && view === "quarter" && planMode === "team";
   const jumpToTrace = (rootId: string) => {
     const params = new URLSearchParams({ view: "quarter", focus: rootId });
     if (board.scope.period_id) params.set("period", board.scope.period_id);
@@ -2184,33 +2168,41 @@ export function TeamPlanPage({
       <div className="page-head plan-head">
         <div>
           <div className="plan-crumbs">
-            <span>规划中心</span>
+            <span>{developerMode ? "Developer" : "规划中心"}</span>
             <span>/</span>
-            <strong>团队计划</strong>
+            <strong>{developerMode ? "我的计划" : "团队计划"}</strong>
           </div>
-          <h1>团队计划</h1>
-          <p>团队视图按产品需求查看 RND 特性、用户故事与任务的季度计划；个人视图按成员泳道查看时间安排。</p>
+          <h1>{developerMode ? "我的任务与排期" : "团队计划"}</h1>
+          <p>
+            {developerMode
+              ? "按成员查看季度与 Sprint 的任务安排、负责人和预估工时；切换成员即可聚焦自己的计划。"
+              : "团队视图按产品需求查看 RND 特性、用户故事与任务的季度计划；个人视图按成员泳道查看时间安排。"}
+          </p>
         </div>
         <div className="page-actions">
-          <button
-            type="button"
-            className="btn btn-quiet"
-            onClick={() => navigate("/board")}
-            data-testid="team-open-check"
-          >
-            <Rows3 size={16} aria-hidden="true" />
-            打开追溯检查
-          </button>
-          <button
-            type="button"
-            className="btn btn-quiet"
-            onClick={() => void handleSync()}
-            disabled={syncing}
-            data-testid="team-sync-button"
-          >
-            <RefreshCw size={16} className={syncing ? "spin" : undefined} aria-hidden="true" />
-            {syncing ? "同步中…" : "刷新数据"}
-          </button>
+          {!developerMode ? (
+            <button
+              type="button"
+              className="btn btn-quiet"
+              onClick={() => navigate("/board")}
+              data-testid="team-open-check"
+            >
+              <Rows3 size={16} aria-hidden="true" />
+              打开追溯检查
+            </button>
+          ) : null}
+          {canRefresh ? (
+            <button
+              type="button"
+              className="btn btn-quiet"
+              onClick={() => void handleSync()}
+              disabled={syncing}
+              data-testid="team-sync-button"
+            >
+              <RefreshCw size={16} className={syncing ? "spin" : undefined} aria-hidden="true" />
+              {syncing ? "同步中…" : "刷新数据"}
+            </button>
+          ) : null}
         </div>
       </div>
 
@@ -2238,7 +2230,7 @@ export function TeamPlanPage({
               Sprint
             </button>
           </div>
-          {view === "quarter" ? (
+          {!developerMode && view === "quarter" ? (
             <div className="view-switch plan-mode-switch" role="group" aria-label="Plan 视图">
               <button
                 type="button"
@@ -2262,7 +2254,10 @@ export function TeamPlanPage({
               </button>
             </div>
           ) : null}
-          <div className="period-picker">
+          <div
+            className="period-picker"
+            title="默认规则：季度结束前 30 天内选中下一季度，否则选中当前季度；可手动切换"
+          >
             <CalendarDays size={17} aria-hidden="true" />
             <label htmlFor="team-period-select" className="sr-only">选择团队计划周期</label>
             <select
@@ -2291,7 +2286,7 @@ export function TeamPlanPage({
               <span className={cn("scope-current-badge", isCurrent && "is-current")}>
                 {view === "sprint"
                   ? isCurrent ? "进行中" : activeCycle?.status === "upcoming" ? "未开始" : "非当前周期"
-                  : isCurrent ? "本季度" : "非当前周期"}
+                  : isCurrent ? "本季度" : nextQuarter ? "下一季度" : "非当前周期"}
               </span>
             </div>
           ) : null}
@@ -2455,7 +2450,7 @@ export function TeamPlanPage({
       <NodeInspector
         node={selectedNode}
         onClose={() => setSelectedNode(null)}
-        onManageLinks={handleManageLinks}
+        onManageLinks={developerMode || readOnly ? undefined : handleManageLinks}
       />
     </div>
   );

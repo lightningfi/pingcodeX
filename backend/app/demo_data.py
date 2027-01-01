@@ -507,6 +507,7 @@ def build_demo(today: date | None = None) -> dict[str, Any]:
         "parent_project_id": "demo-proj-nova",
         "requirement_type_ids": [],
         "feature_type_ids": ["demo-type-nova-feature"],
+        "delivery_mode": "local",
         "child_projects": [
             {
                 "project_id": "demo-proj-orbit",
@@ -586,6 +587,24 @@ def seed_demo(
     db.save_settings(workspace_key, payload["settings"])
     project_ids = [project["id"] for project in payload["projects"]]
     db.replace_workitems(workspace_key, project_ids, payload["workitems"], now)
+    project_sprints: dict[tuple[str, str], dict[str, Any]] = {}
+    for item in payload["workitems"]:
+        sprint = item.get("sprint")
+        project = item.get("project")
+        if (
+            isinstance(sprint, dict)
+            and sprint.get("id")
+            and isinstance(project, dict)
+            and project.get("id")
+        ):
+            project_id = str(project["id"])
+            sprint_id = str(sprint["id"])
+            project_sprints[(project_id, sprint_id)] = {
+                "project_id": project_id,
+                "sprint_id": sprint_id,
+                "payload": sprint,
+            }
+    db.replace_sprints(workspace_key, list(project_sprints.values()), now)
     created_at = datetime.fromtimestamp(now, tz=timezone.utc).isoformat(timespec="seconds")
     for feature_id, story_id in payload["links"]:
         db.add_link(

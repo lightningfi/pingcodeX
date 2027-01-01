@@ -1,0 +1,469 @@
+import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useNavigate } from "react-router-dom";
+import {
+  CircleAlert,
+  Copy,
+  ExternalLink,
+  LayoutGrid,
+  Link2,
+  Loader2,
+  Pencil,
+  Plus,
+  Save,
+  Settings2,
+  Trash2,
+  X,
+} from "lucide-react";
+import { ApiError, api, errorMessage, setCsrfToken } from "../api";
+import { useToast } from "../components/Toast";
+import type {
+  AuthSession,
+  TeamPayload,
+  TeamSummary,
+} from "../types";
+
+interface TeamsPageProps {
+  session: AuthSession;
+  onSessionRefresh: () => Promise<void>;
+  onSessionExpired: (message: string) => void;
+  onAuthenticated: (session: AuthSession) => void;
+}
+
+function boardPath(name: string): string {
+  return `/board/${encodeURIComponent(name)}`;
+}
+
+function formatUpdatedAt(seconds: number): string {
+  return new Date(seconds * 1000).toLocaleString("zh-CN", {
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+export function TeamsPage({
+  session,
+  onSessionRefresh,
+  onSessionExpired,
+  onAuthenticated,
+}: TeamsPageProps) {
+  const navigate = useNavigate();
+  const { notify } = useToast();
+  const [teams, setTeams] = useState<TeamSummary[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [formOpen, setFormOpen] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [name, setName] = useState("");
+  const [description, setDescription] = useState("");
+  const [formError, setFormError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [busyTeamId, setBusyTeamId] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setLoadError(null);
+    try {
+      const response = await api.teams();
+      setTeams(response.teams);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        onSessionExpired(err.message);
+        return;
+      }
+      setLoadError(errorMessage(err, "读取团队列表失败，请稍后重试。"));
+    } finally {
+      setLoading(false);
+    }
+  }, [onSessionExpired]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const resetForm = () => {
+    setEditingId(null);
+    setName("");
+    setDescription("");
+    setFormError(null);
+  };
+
+  const openCreate = () => {
+    resetForm();
+    setFormOpen(true);
+  };
+
+  const openEdit = (team: TeamSummary) => {
+    setEditingId(team.id);
+    setName(team.name);
+    setDescription(team.description);
+    setFormError(null);
+    setFormOpen(true);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
+  const acceptSession = (next: AuthSession) => {
+    setCsrfToken(next.csrf_token);
+    onAuthenticated(next);
+  };
+
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (saving) return;
+    setFormError(null);
+    if (!name.trim()) {
+      setFormError("请填写团队名称。");
+      return;
+    }
+    const payload: TeamPayload = {
+      name: name.trim(),
+      description: description.trim(),
+    };
+    setSaving(true);
+    try {
+      if (editingId) {
+        await api.updateTeam(editingId, payload);
+        await load();
+        if (session.active_team?.id === editingId) {
+          await onSessionRefresh();
+        }
+        notify(`团队「${payload.name}」已更新`, "success");
+        setFormOpen(false);
+        resetForm();
+      } else {
+        const next = await api.createTeam(payload);
+        acceptSession(next);
+        notify(`团队「${payload.name}」已创建，请继续配置团队数据源`, "success");
+        navigate("/settings");
+      }
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        onSessionExpired(err.message);
+        return;
+      }
+      setFormError(errorMessage(err, "保存团队失败，请稍后重试。"));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const enterTeam = async (team: TeamSummary, configure = false) => {
+    if (busyTeamId) return;
+    setBusyTeamId(team.id);
+    try {
+      const next = await api.switchTeam(team.id);
+      acceptSession(next);
+      navigate(configure || !team.configured ? "/settings" : "/team");
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        onSessionExpired(err.message);
+        return;
+      }
+      notify(errorMessage(err, "切换团队失败。"), "error");
+    } finally {
+      setBusyTeamId(null);
+    }
+  };
+
+  const remove = async (team: TeamSummary) => {
+    if (busyTeamId) return;
+    if (!window.confirm(`确定删除团队「${team.name}」吗？该团队的配置、缓存、交付关系来源与本地关联、白板将无法再访问；PingCode 数据不会受影响。`)) {
+      return;
+    }
+    setBusyTeamId(team.id);
+    try {
+      await api.deleteTeam(team.id);
+      if (session.active_team?.id === team.id) {
+        await onSessionRefresh();
+      }
+      await load();
+      if (editingId === team.id) {
+        setFormOpen(false);
+        resetForm();
+      }
+      notify(`团队「${team.name}」已删除`, "success");
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        onSessionExpired(err.message);
+        return;
+      }
+      notify(errorMessage(err, "删除团队失败。"), "error");
+    } finally {
+      setBusyTeamId(null);
+    }
+  };
+
+  const copyLink = async (teamName: string) => {
+    const url = `${window.location.origin}${boardPath(teamName)}`;
+    try {
+      await navigator.clipboard.writeText(url);
+      notify(`已复制团队「${teamName}」的成员直达链接`, "success");
+    } catch {
+      notify("复制失败，请手动复制地址栏中的链接", "error");
+    }
+  };
+
+  return (
+    <div data-testid="teams-page" className="boards-page teams-page">
+      <div className="page-head plan-head">
+        <div>
+          <div className="plan-crumbs">
+            <span>Scrum Master</span>
+            <span>/</span>
+            <strong>团队</strong>
+          </div>
+          <h1>团队</h1>
+          <p>
+            团队是配置与数据的作用域：每个团队独立维护个人令牌、产品/项目关系、交付关系来源与本地关联、缓存和白板。
+            只有 Scrum Master 在这里选择团队进入或配置；队员直接访问 <code>/board/团队名称</code> 即可。
+          </p>
+        </div>
+        <div className="page-actions">
+          <button
+            type="button"
+            className="btn btn-primary"
+            data-testid="create-team-button"
+            onClick={openCreate}
+          >
+            <Plus size={16} aria-hidden="true" />
+            新建团队
+          </button>
+        </div>
+      </div>
+
+      {loading ? (
+        <div className="state-card boards-loading" aria-busy="true">
+          <Loader2 size={22} className="spin" aria-hidden="true" />
+          正在读取团队…
+        </div>
+      ) : loadError ? (
+        <div className="state-card error-state" role="alert">
+          <CircleAlert size={26} aria-hidden="true" />
+          <h2>团队列表加载失败</h2>
+          <p>{loadError}</p>
+          <div className="state-actions">
+            <button type="button" className="btn btn-primary" onClick={() => void load()}>
+              重试
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="boards-layout">
+          {formOpen ? (
+            <form className="settings-card board-form-card" onSubmit={submit} data-testid="team-form">
+              <div className="board-form-head">
+                <div>
+                  <span className="eyebrow">{editingId ? "EDIT TEAM" : "NEW TEAM"}</span>
+                  <h2>{editingId ? "编辑团队" : "创建团队"}</h2>
+                </div>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  aria-label="关闭团队表单"
+                  onClick={() => {
+                    setFormOpen(false);
+                    resetForm();
+                  }}
+                >
+                  <X size={17} aria-hidden="true" />
+                </button>
+              </div>
+              <div className="form-field">
+                <label htmlFor="team-name-input">团队名称</label>
+                <input
+                  id="team-name-input"
+                  data-testid="team-name-input"
+                  type="text"
+                  value={name}
+                  maxLength={60}
+                  onChange={(event) => setName(event.target.value)}
+                  placeholder="例如 Acme 交付平台、支付团队"
+                  autoComplete="off"
+                />
+                <p className="field-help">
+                  成员直达地址：<code>/board/{name.trim() || "团队名称"}</code>。匹配时不区分大小写，并忽略空格、连字符与下划线；不能包含 / \ ? #。
+                </p>
+              </div>
+              <div className="form-field">
+                <label htmlFor="team-description-input">说明（可选）</label>
+                <input
+                  id="team-description-input"
+                  data-testid="team-description-input"
+                  type="text"
+                  value={description}
+                  maxLength={200}
+                  onChange={(event) => setDescription(event.target.value)}
+                  placeholder="这个团队负责什么范围"
+                  autoComplete="off"
+                />
+              </div>
+              <p className="field-help">
+                创建后会自动进入该团队的「数据源与设置」，再配置个人令牌、产品、研发项目、交付项目与工作项类型。
+                此处的名称、令牌、缓存、交付关系来源与本地关联、白板都不与其他团队共享。
+              </p>
+              {formError ? (
+                <div className="form-error" role="alert" data-testid="team-form-error">
+                  {formError}
+                </div>
+              ) : null}
+              <div className="board-form-actions">
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => {
+                    setFormOpen(false);
+                    resetForm();
+                  }}
+                  disabled={saving}
+                >
+                  取消
+                </button>
+                <button
+                  type="submit"
+                  className="btn btn-primary"
+                  data-testid="team-save-button"
+                  disabled={saving}
+                >
+                  {saving ? <Loader2 size={16} className="spin" aria-hidden="true" /> : <Save size={16} aria-hidden="true" />}
+                  {saving ? "正在保存…" : editingId ? "保存修改" : "创建并配置团队"}
+                </button>
+              </div>
+            </form>
+          ) : null}
+
+          <div className="boards-list-head">
+            <div>
+              <h2>团队列表</h2>
+              <span className="section-count">{teams.length} 个</span>
+            </div>
+            <p>
+              Scrum Master 选择团队进入工作台或配置；团队成员直接使用 <code>/board/团队名称</code> 只读访问。
+            </p>
+          </div>
+
+          {teams.length === 0 ? (
+            <div className="state-card empty-state" data-testid="teams-empty">
+              <span className="state-icon">
+                <LayoutGrid size={26} aria-hidden="true" />
+              </span>
+              <span className="eyebrow">NO TEAMS YET</span>
+              <h2>还没有团队</h2>
+              <p>创建第一个团队，配置它自己的数据源、交付关系与看板。</p>
+              <div className="state-actions">
+                <button type="button" className="btn btn-primary" onClick={openCreate}>
+                  <Plus size={16} aria-hidden="true" />
+                  创建第一个团队
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="boards-grid" data-testid="teams-list">
+              {teams.map((team) => {
+                const active = session.active_team?.id === team.id;
+                const busy = busyTeamId === team.id;
+                return (
+                  <article
+                    key={team.id}
+                    className={`board-card ${active ? "is-active-team" : ""}`}
+                    data-testid={`team-card-${team.id}`}
+                  >
+                    <div className="board-card-top">
+                      <span className="board-card-icon">
+                        <LayoutGrid size={19} aria-hidden="true" />
+                      </span>
+                      <div>
+                        <h3>
+                          {team.name}
+                          {active ? <span className="team-active-badge">当前团队</span> : null}
+                        </h3>
+                        <p>{team.description || "未填写团队说明"}</p>
+                      </div>
+                    </div>
+                    <div className="board-card-projects">
+                      {team.projects.length > 0 ? (
+                        team.projects.map((project) => (
+                          <span key={project.id} className="board-project-chip">
+                            {project.name}
+                            {project.identifier ? <em>{project.identifier}</em> : null}
+                          </span>
+                        ))
+                      ) : (
+                        <span className="team-unconfigured">尚未配置产品与项目关系</span>
+                      )}
+                    </div>
+                    <div className="board-card-link">
+                      <Link2 size={14} aria-hidden="true" />
+                      <code>/board/{team.name}</code>
+                      <button
+                        type="button"
+                        className="btn btn-quiet btn-small"
+                        onClick={() => void copyLink(team.name)}
+                        data-testid={`copy-team-${team.id}`}
+                      >
+                        <Copy size={14} aria-hidden="true" />
+                        复制成员链接
+                      </button>
+                    </div>
+                    <div className="board-card-meta">
+                      <span>
+                        {team.configured
+                          ? `已配置 · ${team.synced_items} 个工作项`
+                          : team.has_settings
+                            ? "关系已保存，尚未完成同步"
+                            : "待配置数据源"}
+                        {" · "}
+                        更新于 {formatUpdatedAt(team.updated_at)}
+                      </span>
+                    </div>
+                    <div className="board-card-actions">
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-small"
+                        onClick={() => void enterTeam(team)}
+                        disabled={busy}
+                        data-testid={`enter-team-${team.id}`}
+                      >
+                        {busy ? <Loader2 size={14} className="spin" aria-hidden="true" /> : <ExternalLink size={14} aria-hidden="true" />}
+                        {team.configured ? "进入团队" : "开始配置"}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-small"
+                        onClick={() => void enterTeam(team, true)}
+                        disabled={busy}
+                        data-testid={`configure-team-${team.id}`}
+                      >
+                        <Settings2 size={14} aria-hidden="true" />
+                        配置数据源
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-quiet btn-small"
+                        onClick={() => openEdit(team)}
+                        data-testid={`edit-team-${team.id}`}
+                      >
+                        <Pencil size={14} aria-hidden="true" />
+                        编辑
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-quiet btn-small board-delete-button"
+                        onClick={() => void remove(team)}
+                        disabled={busy}
+                        data-testid={`delete-team-${team.id}`}
+                      >
+                        <Trash2 size={14} aria-hidden="true" />
+                        删除
+                      </button>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

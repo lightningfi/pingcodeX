@@ -1,7 +1,7 @@
 # API 参考（Traceboard 后端 + 使用的 PingCode Open API）
 ## 1. Traceboard 服务端 API
 
-基础路径 `/api`，请求/响应均为 UTF-8 JSON（CSV 导出除外），遵循同源 Cookie 会话。
+基础路径 `/api`，请求/响应均为 UTF-8 JSON（CSV 导出除外）。首次配置由 Scrum Master 使用同源 Cookie 会话；配置完成后，团队只读视图可以由匿名访客访问，服务端使用加密保存的共享工作区令牌读取本地缓存。
 
 ### 1.1 通用约定
 
@@ -18,9 +18,9 @@
 ```
 
 - 不返回堆栈；不把 PAT 写进错误内容。请求校验失败时的 `details` 只包含 `loc/msg/type`，不包含原始 `input`（其中可能是令牌）。
-- 需要登录的接口在缺少/过期会话时返回 `401 SESSION_REQUIRED` 或 `401 SESSION_INVALID`。
-- 非 `GET/HEAD/OPTIONS` 的鉴权请求必须带请求头 `X-CSRF-Token`；否则返回 `403 CSRF_INVALID`。
-- 除登录/健康检查外，所有接口均需有效会话 Cookie。
+- 需要 Scrum Master 登录的管理接口在缺少/过期会话时返回 `401 SESSION_REQUIRED` 或 `401 SESSION_INVALID`。
+- 非 `GET/HEAD/OPTIONS` 的会话鉴权请求必须带请求头 `X-CSRF-Token`；否则返回 `403 CSRF_INVALID`。
+- 只读视图接口（看板、导出、团队关联读取、搜索、白板读取、同步状态）在已初始化共享工作区时允许匿名访问；未初始化时返回 `401 SESSION_REQUIRED`。管理接口始终需要有效 Cookie。
 - 登录及一些耗时操作可能触发同步；反向代理的读取超时建议 ≥ 180 秒。
 
 ### 1.2 接口清单
@@ -28,24 +28,32 @@
 | 方法与路径 | 鉴权 | 用途 |
 | --- | --- | --- |
 | `GET /api/health` | 否 | 健康检查；返回 `{status, version, service}` |
-| `GET /api/session` | 否（有 Cookie 则读取） | 返回当前会话/工作区状态；未登录返回 `authenticated:false, allow_demo, default_base_url` |
+| `GET /api/session` | 否（有 Cookie 则读取） | 返回会话与共享工作区状态；未登录返回 `authenticated:false, allow_demo, default_base_url, shared` |
 | `POST /api/session` | 否 | 使用 PAT 登录 |
+| `POST /api/setup/connect` | 否（首次）/ SM 会话 + CSRF（更新令牌） | 首次配置：校验 PAT 与目录读取权限，加密保存共享工作区令牌并建立 SM 会话 |
+| `GET /api/teams` | SM 会话 | 列出所有团队及配置摘要（含项目、同步状态）；仅 Scrum Master 可访问 |
+| `GET /api/teams/resolve?key=<名称或ID>` | 否 | 按团队名称（忽略大小写/空格/连字符/下划线）或 ID 解析团队，返回配置摘要；供 `/board/<团队名称>` 直达页使用 |
+| `POST /api/teams` | SM 会话 + CSRF | 创建团队 `{name, description?}`，生成独立 `workspace_key` 并复制当前 SM 令牌为新团队凭据；返回新的 `AuthSession`（active_team 已切到新团队） |
+| `POST /api/session/team` | SM 会话 + CSRF | 切换当前会话的活动团队 `{team_id}`，返回新的 `AuthSession`；后续目录/设置/同步/关联/白板都读写该团队独立数据 |
+| `PUT /api/teams/{team_id}` | SM 会话 + CSRF | 修改团队名称与说明 |
+| `PUT /api/teams/{team_id}/credential` | SM 会话 + CSRF | 仅替换该团队的数据令牌 `{token}`；验证项目/产品目录读取权限并刷新该团队目录缓存，保留当前 Scrum Master 的登录身份，不要求新令牌可读 `/v2/myself` |
+| `DELETE /api/teams/{team_id}` | SM 会话 + CSRF | 删除团队（不影响 PingCode 与其它团队；团队自身 workspace 数据不再可访问） |
 | `POST /api/session/demo` | 否 | 重置并进入演示工作区 |
 | `DELETE /api/session` | 是 + CSRF | 退出并删除服务端会话 |
 | `GET /api/catalog?refresh=false` | 是 | 项目目录 + 各项目工作项类型 + 当前角色映射 |
-| `PUT /api/settings` | 是 + CSRF | 保存父子项目、类型角色映射与规划检查标准；清空同步标记 |
-| `POST /api/sync/jobs` | 是 + CSRF | 创建或加入当前工作区的唯一刷新任务；已有任务运行时返回同一个 job（`reused:true`），不创建第二个任务 |
-| `GET /api/sync/status` | 是 | 获取当前工作区正在运行的任务 `active` 与最近一次结束任务 `last`，供所有前端轮询进度/完成通知 |
-| `POST /api/sync` | 是 + CSRF | 兼容接口：触发并同步等待同一个单任务槽任务完成，成功返回同步结果（测试/脚本用） |
-| `GET /api/board?view=quarter|sprint&period=...` | 是 | 生成当前周期计划看板 |
-| `GET /api/board/export.csv?view=...&period=...` | 是 | 导出当前看板为 CSV（UTF-8 BOM） |
-| `GET /api/whiteboard` | 是 | 读取当前工作区共享的 Excalidraw 白板快照；未保存过返回 `{board:null}` |
-| `PUT /api/whiteboard` | 是 + CSRF | 保存白板场景与标题；用 `base_version` 做乐观并发，冲突返回 409；不访问 PingCode |
-| `GET /api/links` | 是 | 本地跨项目关联列表（带有效性标注） |
-| `POST /api/links` | 是 + CSRF | 新增特性 → 用户故事关联 |
-| `DELETE /api/links/{feature_id}/{story_id}` | 是 + CSRF | 删除本地关联（不修改 PingCode） |
-| `GET /api/link-suggestions` | 是 | 扫描故事标题/描述中明确出现的特性编号，返回候选 |
-| `GET /api/workitems/search?role=feature|story|requirement|task|any&q=&limit=30` | 是 | 在本地缓存中搜索，供关联选择器/定位使用 |
+| `PUT /api/settings` | SM 会话 + CSRF | 保存父子项目、类型角色映射、交付关系来源（`delivery_mode`）与规划检查标准；清空同步标记 |
+| `POST /api/sync/jobs` | SM 会话 + CSRF | 创建或加入当前工作区的唯一刷新任务；已有任务运行时返回同一个 job（`reused:true`），不创建第二个任务 |
+| `GET /api/sync/status` | SM 会话或共享工作区只读 | 获取当前工作区正在运行的任务 `active` 与最近一次结束任务 `last`，供所有页面轮询进度/完成通知 |
+| `POST /api/sync` | SM 会话 + CSRF | 兼容接口：触发并同步等待同一个单任务槽任务完成，成功返回同步结果（测试/脚本用） |
+| `GET /api/board?view=quarter|sprint&period=...` | SM 会话或共享工作区只读 | 生成当前周期计划看板 |
+| `GET /api/board/export.csv?view=...&period=...` | SM 会话或共享工作区只读 | 导出当前看板为 CSV（UTF-8 BOM） |
+| `GET /api/whiteboard` | SM 会话或共享工作区只读 | 读取当前工作区共享的 Excalidraw 白板快照；未保存过返回 `{board:null}` |
+| `PUT /api/whiteboard` | SM 会话 + CSRF | 保存白板场景与标题；用 `base_version` 做乐观并发，冲突返回 409；不访问 PingCode |
+| `GET /api/links` | SM 会话或共享工作区只读 | 本地兼容交付关联列表（带有效性标注）；仅在 `delivery_mode=local` 时参与 `/api/board` |
+| `POST /api/links` | SM 会话 + CSRF | 新增本地兼容的「特性 → 用户故事」关联 |
+| `DELETE /api/links/{feature_id}/{story_id}` | SM 会话 + CSRF | 删除本地兼容关联（不修改 PingCode） |
+| `GET /api/link-suggestions` | SM 会话或共享工作区只读 | 扫描故事标题/描述中明确出现的特性编号，返回本地候选 |
+| `GET /api/workitems/search?role=feature|story|requirement|task|any&q=&limit=30` | SM 会话或共享工作区只读 | 在本地缓存中搜索，供关联选择器/定位使用 |
 | `GET /api/openapi.json` | 否 | OpenAPI 模式（FastAPI 自带页面已关闭，避免 CDN） |
 
 所有路由与响应字段以 `backend/app/main.py`、`backend/app/planning.py` 为准；完整机器可读模式在运行后访问 `/api/openapi.json`。
@@ -79,9 +87,58 @@
     "catalog_synced_at": null
   },
   "allow_demo": true,
-  "timezone": "Asia/Shanghai"
+  "timezone": "Asia/Shanghai",
+  "shared": {
+    "available": true,
+    "configured": false,
+    "has_settings": false,
+    "synced_at": null,
+    "synced_items": 0,
+    "base_url": "https://open.pingcode.com",
+    "configured_by_name": "显示名",
+    "configured_at": 1798615200.0
+  },
+  "can_manage": true
 }
 ```
+
+#### `POST /api/setup/connect`
+
+Scrum Master 首次配置入口。请求体同 `POST /api/session`。首次调用（共享工作区尚无团队关系）会：
+
+1. 用 PAT 调用 `/v2/myself` 验证个人身份；
+2. 调用项目、工作项类型与产品目录接口验证基础读取能力；
+3. 将 PAT 封装为加密载荷写入 `shared_workspace.sealed_token`，并创建正常的 HttpOnly 会话；
+4. 返回 `permission_checks`（身份、项目、产品管理读取的验证结果）。
+
+共享工作区已保存团队关系后，匿名调用返回 `409 SETUP_LOCKED`；首次配置的 Scrum Master 必须先经 `POST /api/session` 登录，再携带 `X-CSRF-Token` 调用本接口更新共享令牌。只有 `shared_workspace.configured_by_id` 对应的 PingCode 用户允许更新；其他登录用户返回 `403 SCRUM_MASTER_REQUIRED`。已初始化的工作区不能通过该接口直接切换 API 根地址。
+
+#### `GET /api/session` / 共享工作区状态
+
+- 匿名响应包含 `shared`：`available` 表示服务端已保存共享 PAT；`configured` 表示既已保存团队关系又完成过首轮同步；`has_settings` 表示团队关系已保存；另含 `synced_at`、`synced_items`、`base_url`、`configured_by_name`、`configured_at`。
+- 已登录响应额外包含 `can_manage`：演示会话或首次配置者为 `true`。只有 `can_manage:true` 的会话可调用设置、刷新、白板保存、交付关联增删等管理接口。
+- 共享 PAT 永不出现在响应中；退出登录只删除当前 Cookie 会话，不会清除共享工作区。
+- 只读访客可以调用第 1.2 节标为“共享工作区只读”的接口，但这些接口之外的管理写操作返回 `401`；登录但非首次配置者返回 `403 SCRUM_MASTER_REQUIRED`。
+
+#### 团队 `/api/teams`
+
+```json
+{
+  "name": "Acme 交付平台",
+  "description": "DLV 交付团队"
+}
+```
+
+- 名称 1–60 字符，禁止 `/ \ ? #` 与控制字符；首尾与连续空白会被规范化。匹配键由 `models.normalise_team_key` 计算：去除首尾空白、转小写、移除空格/连字符/下划线；全局唯一，重复返回 `409 TEAM_NAME_EXISTS`。
+- 团队是配置与数据的作用域：每个团队拥有独立 `teams.workspace_key`（例如 `team:<id>`）、独立 `base_url`/加密令牌、`workspaces.settings_json`、目录缓存、工作项缓存、`links` 和 `whiteboards`。创建团队不会复制其它团队的配置或缓存；首次进入新团队的「数据源与设置」时，用该团队凭据重新读取项目目录并保存关系、同步数据。
+- 每个团队的数据源可单独调整：允许不同的产品、研发项目、交付项目集合，以及只属于该团队的「特性 → 用户故事」交付关联。切换团队后所有 `/api/settings`、`/api/catalog`、`/api/sync`、`/api/links` 与 `/api/board` 都只作用于当前 `workspace_key`。
+- 团队令牌更新只影响目标团队：`PUT /api/teams/{team_id}/credential` 使用该团队自己的 `base_url` 与会话所属团队无关。调用成功后需要重新 `POST /api/session/team` 刷新当前会话中的活动团队凭据；错误令牌返回 `401 PINGCODE_UNAUTHORIZED` 且不覆盖旧令牌。演示会话返回 `409 TEAM_CREDENTIAL_DEMO_UNSUPPORTED`。
+- 团队数据令牌与登录身份分离：更新已有团队的令牌（包括已登录 SM 调用 `POST /api/setup/connect` 重新认证）只要求项目、工作项类型、产品等数据读取权限，身份沿用当前 Scrum Master 会话。新令牌会加密绑定到目标团队；之后 `POST /api/session` 即使发现该令牌缺少身份权限（`/v2/myself` 返回 403），也会凭服务端已有绑定识别该团队及其所有者并建立该团队的 SM 会话。
+- 未绑定且无法读取个人身份的令牌不能凭数据权限成为平台 Scrum Master：`POST /api/session` 返回 `403 PINGCODE_IDENTITY_FORBIDDEN`，消息会说明缺失 `access_token` / 个人身份权限以及绑定方式。
+- 创建团队时，`workspace_key` 使用首次团队共享键，额外团队使用 `team:<id>`。首次配置/既有共享工作区会生成默认团队，既有 `pc:<base_url>` 数据继续归该默认团队。
+- `GET /api/teams`、创建、修改、删除、切换团队仅允许平台 Scrum Master 会话；匿名返回 `401` 或 `403 SCRUM_MASTER_REQUIRED`。
+- `/board/<key>` 前端先调用 `/api/teams/resolve` 匹配团队；团队成员只读视图通过 `X-Team-Key: <team_id>` 读取该团队数据。未匹配团队时回退到项目 `identifier` / `name` / 去空格名称（沿用共享/当前团队数据范围）。
+- 团队列表项包含 `id`、`name`、`description`、`base_url`、`configured`、`has_settings`、`synced_at`、`synced_items` 与配置项目摘要；`active_team` 出现在每个已登录会话响应中。
 
 #### `POST /api/session/demo`
 
@@ -152,8 +209,7 @@
       "task_type_ids": ["type-id-task"]
     }
   ],
-  "capacity_hours_per_day": 8,
-  "capacity_workdays_per_week": 5,
+  "delivery_mode": "relation",
   "capacity_near_percent": 90,
   "capacity_over_percent": 100,
   "estimate_under_percent": 95
@@ -164,8 +220,9 @@
 
 - 必须提供 `product_id`（当前界面模式）或非空的 `requirement_type_ids`（旧模式兼容）；产品需求类型为空时使用 Ship 产品需求。类型列表去重；父子项目类型集合不能有交集；每个子项目故事/任务类型集合不能有交集。
 - 父项目不能同时出现在 `child_projects`；子项目不可重复；至少一个交付项目。
+- `delivery_mode` 取值为 `relation`（默认，读取 PingCode 工作项的 `relate`「关联」）、`parent`（读取跨项目父子关系/子工作项）或 `local`（使用 `/api/links` 本地兼容关联）。旧配置无此字段时，启动迁移会为已有本地关联的工作区补为 `local`，其他工作区补为 `relation`。
 - 所选产品必须存在于产品目录缓存；所有项目/类型 ID 必须存在于当前目录缓存；否则 `400 INVALID_SETTINGS`。
-- 规划标准默认 `8 / 5 / 90 / 100 / 95`；`capacity_hours_per_day` 1–24、`capacity_workdays_per_week` 1–7、`capacity_near_percent`/`capacity_over_percent` 1–200、`estimate_under_percent` 1–100，且 `near <= over`；否则 `422 VALIDATION_ERROR`。
+- 规划标准只保存阈值：`capacity_near_percent`/`capacity_over_percent` 1–200、`estimate_under_percent` 1–100，且 `near <= over`；否则 `422 VALIDATION_ERROR`。每日工时和每周工作天数不再可配置：Sprint 容量固定按迭代窗口内周一至周五的工作日 × 8h 自动计算。
 - Pydantic 结构错误返回 `422 VALIDATION_ERROR`。
 
 成功：`{ "settings": {...}, "workspace": { "has_settings": true, "synced_at": null, ... } }`。当前界面在保存成功后自动调用 `POST /api/sync/jobs` 并等待第一个任务；外部脚本可直接使用阻塞兼容接口 `POST /api/sync`。
@@ -207,7 +264,9 @@
 - 与 `POST /api/sync/jobs` 使用同一个任务槽；如果已有任务在运行则等待它，否则创建任务并等待完成。成功时直接返回下方同步结果（原有脚本/测试接口不变）。
 - `SyncJobManager` 将任务状态从 `running` 置为 `succeeded` 后响应；失败时按 `error.status/code/message` 返回错误响应。
 - **演示工作区**：任务只把当前演示缓存重新标记为已同步（不重新生成样例、不丢关联），仍然经过进度与完成任务槽。
-- **真实工作区**：并发度 3 拉取父项目 + 各交付项目的全部工作项；若配置了产品，再拉取该产品的工单、产品需求，并对每条产品需求查询 `ticket` 与 `workitem` 两个方向的 `/v2/relations`。远程读取期间**不写数据库**；旧缓存、旧 `synced_at` 仍可被看板读取。全部远程读取成功后，`db.commit_refresh_snapshot` 在一个 SQLite 事务里同时替换工作项、产品需求/工单/关系并更新 `synced_at`。任一项失败（网络、401、403、429 重试耗尽、本地提交异常等）时整个快照不提交，旧缓存保持不变。
+- **真实工作区**：并发度 3 拉取父项目 + 各交付项目的全部工作项及其迭代窗口；若配置了产品，再拉取该产品的工单、产品需求，并对每条产品需求查询 `ticket` 与 `workitem` 两个方向的 `/v2/relations`。远程读取期间**不写数据库**；旧缓存、旧 `synced_at` 仍可被看板读取。全部远程读取成功后，`db.commit_refresh_snapshot` 在一个 SQLite 事务里同时替换工作项、迭代、工作项关系、产品需求/工单/关系并更新 `synced_at`。任一项失败（网络、401、403、429 重试耗尽、本地提交异常等）时整个快照不提交，旧缓存保持不变。
+- 每个已配置项目同时读取 `GET /v2/pjm/sprints?project_id=...`，归一化保存到 `sprints` 缓存（项目、迭代 ID、名称、起止日期、状态）。迭代窗口用于自动计算工作日/容量、周期目录和用户故事/任务的迭代设置检查；读取迭代接口失败会使刷新任务整体失败，不混用旧迭代数据。
+- 当 `delivery_mode=relation` 时，同步还会对每个已配置的「特性」查询 `GET /v1/project/work_items/{feature_id}/relations?relation_type=relate`，只保留指向当前交付项目中已配置「用户故事」类型的 target，并把归一化后的 `source_id/target_id/relation_id` 存入 `workitem_relations`。关闭该模式或改用 `parent/local` 时同步会清空该缓存；看板只读取当前模式对应的关系来源。查询特性关联失败会使整个刷新任务失败，不会混用旧快照。
 - 成功结果（`result` / 兼容接口响应）：
 
 ```json
@@ -234,15 +293,17 @@
 | 参数 | 值 | 说明 |
 | --- | --- | --- |
 | `view` | `quarter`（默认）\|`sprint` | 规划场景 |
-| `period` | 季度：`YYYY-Q1..Q4`；Sprint：`sprint:YYYY-MM-DD:YYYY-MM-DD` | 省略时选默认：当前季度 / active → upcoming → closed 的 Sprint 窗口 |
+| `period` | 季度：`YYYY-Q1..Q4`；Sprint：`sprint:YYYY-MM-DD:YYYY-MM-DD` | 省略时：季度按准备规则选当前季度或下一季度（见下）；Sprint 选 active → upcoming → closed 的窗口 |
 
 - 未配置：`409 SETTINGS_REQUIRED`；已保存配置但尚未成功同步：`409 SYNC_REQUIRED`。
 - 参数非法：`400 INVALID_VIEW` / `INVALID_PERIOD`；Sprint 周期已不在缓存：`400 PERIOD_NOT_FOUND`。
+- 季度默认规则：当前季度结束日距 `today` 不超过 30 天（含）时默认下一季度，否则当前季度；例如 2026-12-01 至 2026-12-31 默认 2027-Q1。演示工作区例外，始终按当前季度展示样例数据。显式传入 `period` 可随时覆盖。
 - 响应顶层：
 
 | 字段 | 说明 |
 | --- | --- |
 | `scope` | `{kind, period_id, label, start, end, timezone, sprint_ids}`；没有可用 Sprint 时 `start/end/period_id` 为 `null`、label 为“尚未同步到迭代” |
+| `delivery_mode` | 当前团队生效的交付关系来源：`relation`（PingCode 标准「关联」）、`parent`（子工作项/父子关系）或 `local`（本地手工关联） |
 | `generated_at` / `synced_at` / `timezone` / `today` | 生成时间（UTC ISO）、缓存同步时间（epoch）、时区、规划当天 |
 | `requirements` | 根产品需求树数组（`PlanNode`）；季度含周期命中的完整追溯链，Sprint 只含通向承诺项的上下文路径 |
 | `orphan_features` | 未关联产品需求的特性根树 |
@@ -252,7 +313,7 @@
 | `people` | `[{id, name, count}]`，按负责人计数（不包含未分配） |
 | `projects` | `[{id, name, identifier, role: parent|child, count}]` |
 | `periods` | `{quarters: [...], sprints: [...]}`，供周期选择器使用 |
-| `sprint_load` | 仅 `view=sprint` 时有值：`{standards, workdays, capacity_hours, item_count, task_count, estimated_task_count, missing_estimate_task_count, people[]}`；`people[]` 为 `{id,name,item_count,story_count,task_count,task_hours,missing_estimate_tasks,capacity_hours,ratio,ratio_percent,status}`，`status ∈ over|near|ok|no_tasks` |
+| `sprint_load` | 仅 `view=sprint` 时有值：`{standards, workdays, capacity_hours, item_count, task_count, estimated_task_count, missing_estimate_task_count, people[]}`；`standards` 含 `capacity_hours_per_day:8`、`capacity_workdays_per_week:5`、`capacity_source:"iteration"` 与阈值；工作日数由所选迭代窗口内的周一至周五自动统计，`capacity_hours=workdays×8`；`people[]` 为 `{id,name,item_count,story_count,task_count,task_hours,missing_estimate_tasks,capacity_hours,ratio,ratio_percent,status}`，`status ∈ over|near|ok|no_tasks` |
 
 `PlanNode` 字段：
 
@@ -298,7 +359,7 @@
 - `role`: `requirement | feature | story | task | other`
 - `source_kind`: `ship_idea`（产品管理的产品需求根）/ `workitem`（项目工作项）
 - `tickets`: 仅产品需求根有值，为关联的来源工单摘要（工单↔产品需求来自 PingCode 原生关联）
-- `link_kind`: `null`（根）/ `native`（PingCode 原生父子）/ `portfolio`（本地交付关联）/ `idea`（PingCode 原生产品需求→特性关联）
+- `link_kind`: `null`（根）/ `native`（PingCode 原生父子）/ `portfolio`（由团队 `delivery_mode` 选定的特性→交付故事关系）/ `idea`（PingCode 原生产品需求→特性关联）
 - `in_cycle`: 季度=日期与窗口相交；Sprint=自身 `sprint.id` 属于窗口（承诺项）；祖先/上下文节点在 Sprint 中为 `false`
 - `context_only`: Sprint 视图中仅为追溯上下文（不属于承诺项）时为 `true`；这些节点不检查、不参与负荷
 - `rollup`: 季度中特性/故事节点为 `{child_role,child_count,estimated_child_count,missing_estimate_count,child_estimate_hours,parent_estimate_hours,delta_hours,ratio_percent,under_threshold_percent,status}`；Sprint 中为 `null`；`status ∈ ok|over|under|incomplete|unknown`
@@ -313,8 +374,8 @@
 {
   "total_items": 50,
   "by_role": { "requirement": 4, "feature": 7, "story": 12, "task": 27, "other": 0 },
-  "issue_counts": { "schedule": 8, "assignee": 4, "estimate": 2, "traceability": 6, "delivery": 6, "error": 17, "warning": 9 },
-  "affected_items": { "schedule": 7, "assignee": 4, "estimate": 2, "traceability": 6, "delivery": 6 },
+  "issue_counts": { "schedule": 8, "assignee": 4, "estimate": 2, "traceability": 6, "delivery": 6, "iteration": 11, "error": 28, "warning": 9 },
+  "affected_items": { "schedule": 7, "assignee": 4, "estimate": 2, "traceability": 6, "delivery": 6, "iteration": 11 },
   "assignee": { "assigned": 46, "missing": 4, "rate": 0.92 },
   "estimate": { "registered": 44, "missing": 2, "invalid": 0, "rate": 0.9565, "total_hours": 278.0 },
   "schedule": { "checked": 50, "affected": 7, "rate": 0.86 },
@@ -351,7 +412,7 @@
 }
 ```
 
-`Issue.category` 现为 `schedule | assignee | estimate | traceability | delivery`：Sprint 任务窗口问题归入 `schedule`；季度拆分超估/低于阈值归入 `delivery`。拆分闭环的无法核算只体现在节点 `rollup.status`（`incomplete`/`unknown`），不额外重复生成 Issue。`summary.total_items` 在 Sprint 中为展示节点数（承诺项 + 追溯上下文），承诺项数量看 `sprint_load.item_count`。
+`Issue.category` 现为 `schedule | assignee | estimate | traceability | delivery | iteration`：Sprint 任务日期窗口问题归入 `schedule`；季度拆分超估/低于阈值归入 `delivery`；故事/任务迭代未设置、与期望迭代不一致或没有匹配迭代窗口归入 `iteration`（规则码 `SPRINT_NOT_ASSIGNED` / `SPRINT_ASSIGNMENT_MISMATCH` / `SPRINT_EXPECTED_NOT_FOUND`，消息包含期望迭代）。拆分闭环的无法核算只体现在节点 `rollup.status`（`incomplete`/`unknown`），不额外重复生成 Issue。`summary.total_items` 在 Sprint 中为展示节点数（承诺项 + 追溯上下文），承诺项数量看 `sprint_load.item_count`。
 
 `SprintPeriod`（`periods.sprints[]`）：
 
@@ -403,7 +464,7 @@
 ```
 
 - `scene` 为透明存储的 Excalidraw 场景 JSON；后端不解析元素语义，只校验 `elements` 为数组且数量 ≤15000、整段 scene 序列化后 ≤16,000,000 字节（超限返回 `413 WHITEBOARD_TOO_LARGE`）。
-- 端点为 `GET`，仅要求有效登录会话；未登录 `401`。不访问 PingCode，不依赖是否已同步工作项。
+- 端点为 `GET`，允许共享工作区只读访客或已登录用户读取；未初始化共享工作区且未登录时 `401`。不访问 PingCode，不依赖是否已同步工作项。
 
 #### `PUT /api/whiteboard`
 
@@ -418,7 +479,7 @@
 ```
 
 - `title`: 1–80 字符，去除首尾空白后不能为空；`scene` 需为对象且包含数组 `elements`；`base_version`: 当前客户端最近读取到的版本号（从未保存 → 0）。
-- 需要登录 + `X-CSRF-Token`；无 CSRF → `403 CSRF_INVALID`。
+- 需要首次配置的 Scrum Master 登录 + `X-CSRF-Token`；匿名访客 `401`，非首次配置者 `403 SCRUM_MASTER_REQUIRED`，无 CSRF → `403 CSRF_INVALID`。
 - 版本比较和写入在同一 SQLite 事务内完成（`RLock` + `BEGIN/COMMIT`）；`base_version != 当前版本` → `409 WHITEBOARD_VERSION_CONFLICT`，响应错误不包含对方场景，客户端需先 `GET` 最新版本；不会静默覆盖。
 - 成功：`{ "board": { …新版本…, "version": base_version+1, "updated_by_name": 当前会话用户名 } }`。
 - 非法 scene 结构 → `422 INVALID_WHITEBOARD`；超限 → `413 WHITEBOARD_TOO_LARGE`；`title` 非法由 Pydantic 返回 `422 VALIDATION_ERROR`。
@@ -492,13 +553,20 @@
 | 400 | `INVALID_ROLE` | 搜索 role 不合法 |
 | 400 | `INVALID_SETTINGS` | 设置引用了不存在的项目/类型 |
 | 401 | `SESSION_REQUIRED` / `SESSION_INVALID` | 无会话/会话过期或无效 |
+| 401 | `SHARED_TOKEN_INVALID` | 共享工作区保存的 PAT 无法解密或配置损坏，需要 Scrum Master 重新连接令牌 |
 | 401 | `PINGCODE_UNAUTHORIZED` | PingCode 令牌无效、过期或 scope 不足 |
 | 403 | `CSRF_INVALID` | 缺少或不匹配 X-CSRF-Token |
+| 403 | `SCRUM_MASTER_REQUIRED` | 已登录但不是首次配置共享工作区的 Scrum Master |
 | 403 | `PINGCODE_FORBIDDEN` | 当前 PingCode 账号无权访问 |
+| 403 | `PINGCODE_IDENTITY_FORBIDDEN` | 未绑定的数据令牌缺少 PingCode 个人身份 / `access_token` 读取权限，无法识别登录账号 |
 | 404 | `DEMO_DISABLED` | 演示工作区被服务端关闭 |
-| 404 | `WORKITEM_NOT_FOUND` / `LINK_NOT_FOUND` / `NOT_FOUND` | 资源不存在 |
+| 404 | `WORKITEM_NOT_FOUND` / `LINK_NOT_FOUND` / `TEAM_NOT_FOUND` / `NOT_FOUND` | 资源/团队不存在 |
 | 409 | `SETTINGS_REQUIRED` / `SYNC_REQUIRED` / `CATALOG_REQUIRED` | 工作区状态不满足操作前置条件 |
 | 409 | `INVALID_SETTINGS` | 已保存配置无法解析或失效（需重新保存） |
+| 409 | `SETUP_LOCKED` | 共享工作区已保存团队关系，首次配置接口需先登录 SM 会话 |
+| 409 | `SHARED_WORKSPACE_LOCKED` | 已初始化的共享工作区不能直接切换 API 根地址 |
+| 409 | `TEAM_NAME_EXISTS` | 已存在规范化后同名的团队 |
+| 409 | `TEAM_CREATE_DEMO_UNSUPPORTED` / `TEAM_SWITCH_DEMO_UNSUPPORTED` / `TEAM_CREDENTIAL_DEMO_UNSUPPORTED` | 演示工作区不支持团队创建、切换或令牌更新 |
 | 409 | `LINK_EXISTS` | 重复关联 |
 | 422 | `VALIDATION_ERROR` / `INVALID_LINK` | 请求体结构/业务校验失败 |
 | 429 | `PINGCODE_RATE_LIMITED` | 上游 429 且重试耗尽 |
@@ -516,10 +584,12 @@
 | `GET /v2/pjm/projects` | 项目目录 | 分页 `page_size/page_index`；响应 `total, values[]`，含 `id,identifier,name,color,template_type` |
 | `GET /v2/pjm/workitem/workitem_types?project_id=...` | 某项目可用的工作项类型 | 分页；值含 `id,name,group` |
 | `GET /v2/pjm/workitems?project_id=...` | 某项目的活跃工作项全量结构 | 分页；默认不含已删除/已归档项 |
+| `GET /v2/pjm/sprints?project_id=...` | 某项目的迭代/周期窗口 | 分页；值含 `id,name,start,due,status,project`；起止日期与工作项一致为 `{date,with_time}` |
 | `GET /v2/ship/products` | 产品目录 | 分页；值含 `id,name,identifier,description,color,is_archived,is_deleted` |
 | `GET /v2/ship/tickets?product_id=...` | 产品下的工单 | 分页；值含 `id,whole_identifier,title,state,priority,submitter,company,channel,...` |
 | `GET /v2/ship/ideas?product_id=...` | 产品下的产品需求 | 分页；值含 `id,whole_identifier,title,assignee,state,priority,plan_at,product,...` |
 | `GET /v2/relations?principal_type=idea&principal_id=...&target_type=ticket\|workitem` | 产品需求的原生关联（来源工单、关联工作项） | 分页、双向返回；值含 `principal_type/principal/target_type/target`；Traceboard 归一化为 `principal_type, principal_id, target_type, target_id` |
+| `GET /v1/project/work_items/{workitem_id}/relations?relation_type=relate` | 特性到交付工作项的标准「关联」 | 分页响应 `values[]`；每项含 `id, relation_type, target_work_item{id,...}`；Traceboard 只保留目标为当前团队交付项目「用户故事」的关系 |
 
 ### 2.1 鉴权
 

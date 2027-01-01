@@ -226,7 +226,7 @@ function TreeRow({
             {node.link_kind === "portfolio" ? (
               <span
                 className="link-kind-pill link-kind-local"
-                title="由 Traceboard 本地交付关联挂载到当前特性，不会回写 PingCode"
+                title="由当前团队配置的交付关系来源挂载到当前特性（PingCode 关联、子工作项或本地手工关联）"
               >
                 <Link2 size={11} aria-hidden="true" />
                 交付关联

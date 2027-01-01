@@ -6,9 +6,12 @@ import type {
   LinkSuggestionsResponse,
   SearchResponse,
   SessionInfo,
+  SetupConnectResponse,
   SyncJobStartResponse,
   SyncResponse,
   SyncStatusResponse,
+  TeamPayload,
+  TeamSummary,
   ViewKind,
   WhiteboardBoard,
   WorkspaceSettings,
@@ -29,9 +32,14 @@ export class ApiError extends Error {
 }
 
 let csrfToken = "";
+let teamContext = "";
 
 export function setCsrfToken(value: string): void {
   csrfToken = value || "";
+}
+
+export function setTeamRequestContext(value: string | null): void {
+  teamContext = value || "";
 }
 
 function errorFromPayload(status: number, payload: unknown): ApiError {
@@ -52,6 +60,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   if (method !== "GET" && method !== "HEAD" && csrfToken) {
     headers.set("X-CSRF-Token", csrfToken);
   }
+  if (teamContext) headers.set("X-Team-Key", teamContext);
   let response: Response;
   try {
     response = await fetch(`/api${path}`, {
@@ -77,7 +86,10 @@ async function requestBlob(path: string): Promise<{ blob: Blob; filename: string
   let response: Response;
   try {
     response = await fetch(`/api${path}`, {
-      headers: { Accept: "text/csv" },
+      headers: {
+        Accept: "text/csv",
+        ...(teamContext ? { "X-Team-Key": teamContext } : {}),
+      },
       credentials: "same-origin",
     });
   } catch {
@@ -103,6 +115,38 @@ export const api = {
     request<AuthSession>("/session", {
       method: "POST",
       body: JSON.stringify({ token, base_url: baseUrl || null }),
+    }),
+  setupConnect: (token: string, baseUrl?: string) =>
+    request<SetupConnectResponse>("/setup/connect", {
+      method: "POST",
+      body: JSON.stringify({ token, base_url: baseUrl || null }),
+    }),
+  teams: () => request<{ teams: TeamSummary[] }>("/teams"),
+  resolveTeam: (key: string) =>
+    request<{ team: TeamSummary }>(`/teams/resolve?key=${encodeURIComponent(key)}`),
+  createTeam: (payload: TeamPayload) =>
+    request<AuthSession>("/teams", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  updateTeam: (teamId: string, payload: TeamPayload) =>
+    request<{ team: TeamSummary }>(`/teams/${encodeURIComponent(teamId)}`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+  updateTeamCredential: (teamId: string, token: string) =>
+    request<{ team: TeamSummary }>(`/teams/${encodeURIComponent(teamId)}/credential`, {
+      method: "PUT",
+      body: JSON.stringify({ token }),
+    }),
+  deleteTeam: (teamId: string) =>
+    request<{ ok: boolean }>(`/teams/${encodeURIComponent(teamId)}`, {
+      method: "DELETE",
+    }),
+  switchTeam: (teamId: string) =>
+    request<AuthSession>("/session/team", {
+      method: "POST",
+      body: JSON.stringify({ team_id: teamId }),
     }),
   demoLogin: () => request<AuthSession>("/session/demo", { method: "POST" }),
   logout: () => request<{ ok: boolean }>("/session", { method: "DELETE" }),

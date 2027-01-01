@@ -53,6 +53,42 @@ class Database:
                     catalog_synced_at REAL,
                     updated_at REAL NOT NULL DEFAULT 0
                 );
+                CREATE TABLE IF NOT EXISTS shared_workspace (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    workspace_key TEXT NOT NULL,
+                    base_url TEXT NOT NULL,
+                    sealed_token TEXT NOT NULL,
+                    configured_by_id TEXT NOT NULL DEFAULT '',
+                    configured_by_name TEXT NOT NULL DEFAULT '',
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS boards (
+                    id TEXT PRIMARY KEY,
+                    workspace_key TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    normalized_name TEXT NOT NULL,
+                    description TEXT NOT NULL DEFAULT '',
+                    project_ids_json TEXT NOT NULL DEFAULT '[]',
+                    created_by_id TEXT NOT NULL DEFAULT '',
+                    created_by_name TEXT NOT NULL DEFAULT '',
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL,
+                    UNIQUE (workspace_key, normalized_name)
+                );
+                CREATE TABLE IF NOT EXISTS teams (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    normalized_name TEXT NOT NULL UNIQUE,
+                    description TEXT NOT NULL DEFAULT '',
+                    workspace_key TEXT NOT NULL UNIQUE,
+                    base_url TEXT NOT NULL,
+                    sealed_token TEXT NOT NULL,
+                    configured_by_id TEXT NOT NULL DEFAULT '',
+                    configured_by_name TEXT NOT NULL DEFAULT '',
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS projects (
                     workspace_key TEXT NOT NULL,
                     project_id TEXT NOT NULL,
@@ -121,6 +157,27 @@ class Database:
                     ON ship_ideas(workspace_key, product_id);
                 CREATE INDEX IF NOT EXISTS idx_ship_relations_product
                     ON ship_relations(workspace_key, product_id);
+                CREATE TABLE IF NOT EXISTS workitem_relations (
+                    workspace_key TEXT NOT NULL,
+                    relation_id TEXT NOT NULL,
+                    source_id TEXT NOT NULL,
+                    target_id TEXT NOT NULL,
+                    relation_type TEXT NOT NULL DEFAULT 'relate',
+                    fetched_at REAL NOT NULL,
+                    PRIMARY KEY (workspace_key, relation_id)
+                );
+                CREATE INDEX IF NOT EXISTS idx_workitem_relations_source
+                    ON workitem_relations(workspace_key, source_id);
+                CREATE TABLE IF NOT EXISTS sprints (
+                    workspace_key TEXT NOT NULL,
+                    project_id TEXT NOT NULL,
+                    sprint_id TEXT NOT NULL,
+                    payload TEXT NOT NULL,
+                    fetched_at REAL NOT NULL,
+                    PRIMARY KEY(workspace_key, project_id, sprint_id)
+                );
+                CREATE INDEX IF NOT EXISTS idx_sprints_project
+                    ON sprints(workspace_key, project_id);
                 CREATE TABLE IF NOT EXISTS whiteboards (
                     workspace_key TEXT PRIMARY KEY,
                     title TEXT NOT NULL,
@@ -214,6 +271,268 @@ class Database:
         row = self.get_workspace(workspace_key)
         return row.get("settings") if row else None
 
+    # ------------------------------------------------------------ shared workspace
+    def get_shared_workspace(self) -> dict[str, Any] | None:
+        """Return the single deployment-wide team workspace, if configured."""
+
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT * FROM shared_workspace WHERE id = 1").fetchone()
+        return dict(row) if row else None
+
+    def save_shared_workspace(
+        self,
+        workspace_key: str,
+        base_url: str,
+        sealed_token: str,
+        configured_by_id: str,
+        configured_by_name: str,
+        now: float | None = None,
+    ) -> None:
+        """Create or update the single shared team workspace record."""
+
+        now = now if now is not None else time.time()
+        with self._lock, self._connect() as conn:
+            existing = conn.execute(
+                "SELECT created_at FROM shared_workspace WHERE id = 1"
+            ).fetchone()
+            created_at = existing["created_at"] if existing else now
+            conn.execute(
+                "INSERT INTO shared_workspace("
+                "id, workspace_key, base_url, sealed_token, configured_by_id, "
+                "configured_by_name, created_at, updated_at"
+                ") VALUES (1, ?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(id) DO UPDATE SET "
+                "workspace_key = excluded.workspace_key, "
+                "base_url = excluded.base_url, "
+                "sealed_token = excluded.sealed_token, "
+                "configured_by_id = excluded.configured_by_id, "
+                "configured_by_name = excluded.configured_by_name, "
+                "created_at = excluded.created_at, "
+                "updated_at = excluded.updated_at",
+                (
+                    workspace_key,
+                    base_url,
+                    sealed_token,
+                    configured_by_id,
+                    configured_by_name,
+                    created_at,
+                    now,
+                ),
+            )
+
+    # ------------------------------------------------------------------ boards
+    @staticmethod
+    def _board_row(row: sqlite3.Row) -> dict[str, Any]:
+        data = dict(row)
+        raw = data.pop("project_ids_json", "[]")
+        try:
+            project_ids = json.loads(raw) if raw else []
+        except (TypeError, json.JSONDecodeError):
+            project_ids = []
+        data["project_ids"] = [str(item) for item in project_ids if isinstance(item, str)]
+        return data
+
+    def list_boards(self, workspace_key: str) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM boards WHERE workspace_key = ? "
+                "ORDER BY updated_at DESC, created_at DESC, name",
+                (workspace_key,),
+            ).fetchall()
+        return [self._board_row(row) for row in rows]
+
+    def get_board(self, workspace_key: str, board_id: str) -> dict[str, Any] | None:
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM boards WHERE workspace_key = ? AND id = ?",
+                (workspace_key, board_id),
+            ).fetchone()
+        return self._board_row(row) if row else None
+
+    def create_board(
+        self,
+        workspace_key: str,
+        board_id: str,
+        name: str,
+        normalized_name: str,
+        description: str,
+        project_ids: list[str],
+        created_by_id: str,
+        created_by_name: str,
+        now: float | None = None,
+    ) -> None:
+        now = now if now is not None else time.time()
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "INSERT INTO boards("
+                "id, workspace_key, name, normalized_name, description, project_ids_json, "
+                "created_by_id, created_by_name, created_at, updated_at"
+                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    board_id,
+                    workspace_key,
+                    name,
+                    normalized_name,
+                    description,
+                    json.dumps(project_ids, ensure_ascii=False),
+                    created_by_id,
+                    created_by_name,
+                    now,
+                    now,
+                ),
+            )
+
+    def update_board(
+        self,
+        workspace_key: str,
+        board_id: str,
+        name: str,
+        normalized_name: str,
+        description: str,
+        project_ids: list[str],
+        now: float | None = None,
+    ) -> bool:
+        now = now if now is not None else time.time()
+        with self._lock, self._connect() as conn:
+            cursor = conn.execute(
+                "UPDATE boards SET name = ?, normalized_name = ?, description = ?, "
+                "project_ids_json = ?, updated_at = ? "
+                "WHERE workspace_key = ? AND id = ?",
+                (
+                    name,
+                    normalized_name,
+                    description,
+                    json.dumps(project_ids, ensure_ascii=False),
+                    now,
+                    workspace_key,
+                    board_id,
+                ),
+            )
+        return cursor.rowcount > 0
+
+    def delete_board(self, workspace_key: str, board_id: str) -> bool:
+        with self._lock, self._connect() as conn:
+            cursor = conn.execute(
+                "DELETE FROM boards WHERE workspace_key = ? AND id = ?",
+                (workspace_key, board_id),
+            )
+        return cursor.rowcount > 0
+
+    # ------------------------------------------------------------------- teams
+    def list_teams(self) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM teams ORDER BY created_at ASC, name ASC"
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def get_team(self, team_id: str) -> dict[str, Any] | None:
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT * FROM teams WHERE id = ?", (team_id,)).fetchone()
+        return dict(row) if row else None
+
+    def get_team_by_workspace(self, workspace_key: str) -> dict[str, Any] | None:
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM teams WHERE workspace_key = ?", (workspace_key,)
+            ).fetchone()
+        return dict(row) if row else None
+
+    def get_team_by_normalized_name(self, normalized_name: str) -> dict[str, Any] | None:
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM teams WHERE normalized_name = ?", (normalized_name,)
+            ).fetchone()
+        return dict(row) if row else None
+
+    def create_team(
+        self,
+        team_id: str,
+        name: str,
+        normalized_name: str,
+        description: str,
+        workspace_key: str,
+        base_url: str,
+        sealed_token: str,
+        configured_by_id: str,
+        configured_by_name: str,
+        now: float | None = None,
+    ) -> None:
+        now = now if now is not None else time.time()
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "INSERT INTO teams("
+                "id, name, normalized_name, description, workspace_key, base_url, "
+                "sealed_token, configured_by_id, configured_by_name, created_at, updated_at"
+                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    team_id,
+                    name,
+                    normalized_name,
+                    description,
+                    workspace_key,
+                    base_url,
+                    sealed_token,
+                    configured_by_id,
+                    configured_by_name,
+                    now,
+                    now,
+                ),
+            )
+
+    def update_team(
+        self,
+        team_id: str,
+        name: str,
+        normalized_name: str,
+        description: str,
+        now: float | None = None,
+    ) -> bool:
+        now = now if now is not None else time.time()
+        with self._lock, self._connect() as conn:
+            cursor = conn.execute(
+                "UPDATE teams SET name = ?, normalized_name = ?, description = ?, updated_at = ? "
+                "WHERE id = ?",
+                (name, normalized_name, description, now, team_id),
+            )
+        return cursor.rowcount > 0
+
+    def update_team_sealed_token(
+        self,
+        team_id: str,
+        sealed_token: str,
+        now: float | None = None,
+    ) -> bool:
+        now = now if now is not None else time.time()
+        with self._lock, self._connect() as conn:
+            cursor = conn.execute(
+                "UPDATE teams SET sealed_token = ?, updated_at = ? WHERE id = ?",
+                (sealed_token, now, team_id),
+            )
+        return cursor.rowcount > 0
+
+    def update_team_credentials(
+        self,
+        team_id: str,
+        sealed_token: str,
+        configured_by_id: str,
+        configured_by_name: str,
+        now: float | None = None,
+    ) -> bool:
+        now = now if now is not None else time.time()
+        with self._lock, self._connect() as conn:
+            cursor = conn.execute(
+                "UPDATE teams SET sealed_token = ?, configured_by_id = ?, "
+                "configured_by_name = ?, updated_at = ? WHERE id = ?",
+                (sealed_token, configured_by_id, configured_by_name, now, team_id),
+            )
+        return cursor.rowcount > 0
+
+    def delete_team(self, team_id: str) -> bool:
+        with self._lock, self._connect() as conn:
+            cursor = conn.execute("DELETE FROM teams WHERE id = ?", (team_id,))
+        return cursor.rowcount > 0
+
     # ------------------------------------------------------------------- catalog
     def save_catalog(
         self, workspace_key: str, projects: list[dict[str, Any]], now: float | None = None
@@ -279,6 +598,8 @@ class Database:
         ship_ideas: list[dict[str, Any]],
         ship_relations: list[dict[str, Any]],
         now: float | None = None,
+        workitem_relations: list[dict[str, Any]] | None = None,
+        sprints: list[dict[str, Any]] | None = None,
     ) -> None:
         """Publish a complete refresh in one SQLite transaction.
 
@@ -364,6 +685,85 @@ class Database:
                         if relation.get("relation_id") or relation.get("id")
                     ],
                 )
+            if workitem_relations is not None:
+                conn.execute(
+                    "DELETE FROM workitem_relations WHERE workspace_key = ?",
+                    (workspace_key,),
+                )
+                relation_rows: list[tuple[Any, ...]] = []
+                for relation in workitem_relations:
+                    source_id = str(
+                        relation.get("source_id")
+                        or relation.get("feature_id")
+                        or relation.get("principal_id")
+                        or ""
+                    )
+                    target_id = str(
+                        relation.get("target_id")
+                        or relation.get("story_id")
+                        or ""
+                    )
+                    relation_type = str(relation.get("relation_type") or "relate")
+                    relation_id = str(
+                        relation.get("relation_id")
+                        or relation.get("id")
+                        or f"{source_id}:{target_id}:{relation_type}"
+                    )
+                    if source_id and target_id:
+                        relation_rows.append(
+                            (
+                                workspace_key,
+                                relation_id,
+                                source_id,
+                                target_id,
+                                relation_type,
+                                now,
+                            )
+                        )
+                if relation_rows:
+                    conn.executemany(
+                        "INSERT OR REPLACE INTO workitem_relations("
+                        "workspace_key, relation_id, source_id, target_id, relation_type, fetched_at"
+                        ") VALUES (?, ?, ?, ?, ?, ?)",
+                        relation_rows,
+                    )
+            if sprints is not None:
+                conn.execute(
+                    "DELETE FROM sprints WHERE workspace_key = ?",
+                    (workspace_key,),
+                )
+                sprint_rows: list[tuple[Any, ...]] = []
+                for row in sprints:
+                    if not isinstance(row, dict):
+                        continue
+                    payload = (
+                        row.get("payload")
+                        if isinstance(row.get("payload"), dict)
+                        else row
+                    )
+                    project_id = str(
+                        row.get("project_id")
+                        or (payload.get("project") or {}).get("id")
+                        or ""
+                    )
+                    sprint_id = str(row.get("sprint_id") or payload.get("id") or "")
+                    if project_id and sprint_id:
+                        sprint_rows.append(
+                            (
+                                workspace_key,
+                                project_id,
+                                sprint_id,
+                                json.dumps(payload, ensure_ascii=False),
+                                now,
+                            )
+                        )
+                if sprint_rows:
+                    conn.executemany(
+                        "INSERT OR REPLACE INTO sprints("
+                        "workspace_key, project_id, sprint_id, payload, fetched_at"
+                        ") VALUES (?, ?, ?, ?, ?)",
+                        sprint_rows,
+                    )
             conn.execute(
                 "UPDATE workspaces SET synced_at = ?, synced_projects = ?, "
                 "synced_items = ?, updated_at = ? WHERE workspace_key = ?",
@@ -477,6 +877,155 @@ class Database:
                 (workspace_key, feature_id, story_id),
             )
             return cur.rowcount > 0
+
+    # ------------------------------------------------------ workitem relations
+    def replace_workitem_relations(
+        self,
+        workspace_key: str,
+        relations: list[dict[str, Any]],
+        now: float | None = None,
+    ) -> None:
+        now = now if now is not None else time.time()
+        self.ensure_workspace(workspace_key, now)
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "DELETE FROM workitem_relations WHERE workspace_key = ?",
+                (workspace_key,),
+            )
+            rows: list[tuple[Any, ...]] = []
+            for relation in relations:
+                source_id = str(
+                    relation.get("source_id")
+                    or relation.get("feature_id")
+                    or relation.get("principal_id")
+                    or ""
+                )
+                target_id = str(
+                    relation.get("target_id") or relation.get("story_id") or ""
+                )
+                relation_type = str(relation.get("relation_type") or "relate")
+                relation_id = str(
+                    relation.get("relation_id")
+                    or relation.get("id")
+                    or f"{source_id}:{target_id}:{relation_type}"
+                )
+                if source_id and target_id:
+                    rows.append(
+                        (
+                            workspace_key,
+                            relation_id,
+                            source_id,
+                            target_id,
+                            relation_type,
+                            now,
+                        )
+                    )
+            if rows:
+                conn.executemany(
+                    "INSERT OR REPLACE INTO workitem_relations("
+                    "workspace_key, relation_id, source_id, target_id, relation_type, fetched_at"
+                    ") VALUES (?, ?, ?, ?, ?, ?)",
+                    rows,
+                )
+
+    def list_workitem_relations(self, workspace_key: str) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT relation_id, source_id, target_id, relation_type, fetched_at "
+                "FROM workitem_relations WHERE workspace_key = ? "
+                "ORDER BY source_id, target_id, relation_id",
+                (workspace_key,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def replace_sprints(
+        self,
+        workspace_key: str,
+        sprints: list[dict[str, Any]],
+        now: float | None = None,
+    ) -> None:
+        now = now if now is not None else time.time()
+        self.ensure_workspace(workspace_key, now)
+        with self._lock, self._connect() as conn:
+            conn.execute("DELETE FROM sprints WHERE workspace_key = ?", (workspace_key,))
+            rows: list[tuple[Any, ...]] = []
+            for row in sprints:
+                if not isinstance(row, dict):
+                    continue
+                payload = (
+                    row.get("payload") if isinstance(row.get("payload"), dict) else row
+                )
+                project_id = str(
+                    row.get("project_id")
+                    or (payload.get("project") or {}).get("id")
+                    or ""
+                )
+                sprint_id = str(row.get("sprint_id") or payload.get("id") or "")
+                if project_id and sprint_id:
+                    rows.append(
+                        (
+                            workspace_key,
+                            project_id,
+                            sprint_id,
+                            json.dumps(payload, ensure_ascii=False),
+                            now,
+                        )
+                    )
+            if rows:
+                conn.executemany(
+                    "INSERT OR REPLACE INTO sprints("
+                    "workspace_key, project_id, sprint_id, payload, fetched_at"
+                    ") VALUES (?, ?, ?, ?, ?)",
+                    rows,
+                )
+
+    def list_sprints(self, workspace_key: str) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT project_id, sprint_id, payload, fetched_at FROM sprints "
+                "WHERE workspace_key = ? ORDER BY project_id, sprint_id",
+                (workspace_key,),
+            ).fetchall()
+        return [
+            {
+                "project_id": row["project_id"],
+                "sprint_id": row["sprint_id"],
+                "payload": json.loads(row["payload"]),
+                "fetched_at": row["fetched_at"],
+            }
+            for row in rows
+        ]
+
+    def migrate_delivery_modes(self) -> None:
+        """Preserve legacy local links while new teams use native relations."""
+
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT workspace_key, settings_json FROM workspaces "
+                "WHERE settings_json IS NOT NULL"
+            ).fetchall()
+            for row in rows:
+                try:
+                    settings = json.loads(row["settings_json"])
+                except (TypeError, json.JSONDecodeError):
+                    continue
+                if not isinstance(settings, dict) or "delivery_mode" in settings:
+                    continue
+                has_links = (
+                    conn.execute(
+                        "SELECT 1 FROM links WHERE workspace_key = ? LIMIT 1",
+                        (row["workspace_key"],),
+                    ).fetchone()
+                    is not None
+                )
+                settings["delivery_mode"] = "local" if has_links else "relation"
+                conn.execute(
+                    "UPDATE workspaces SET settings_json = ? WHERE workspace_key = ?",
+                    (
+                        json.dumps(settings, ensure_ascii=False),
+                        row["workspace_key"],
+                    ),
+                )
 
     # -------------------------------------------------------------- Ship cache
     def save_ship_products(
@@ -702,6 +1251,8 @@ class Database:
                 "ship_tickets",
                 "ship_ideas",
                 "ship_relations",
+                "workitem_relations",
+                "sprints",
                 "whiteboards",
             ):
                 conn.execute(f"DELETE FROM {table} WHERE workspace_key = ?", (workspace_key,))

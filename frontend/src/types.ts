@@ -1,5 +1,11 @@
 export type Role = "requirement" | "feature" | "story" | "task" | "other";
-export type IssueCategory = "schedule" | "assignee" | "estimate" | "traceability" | "delivery";
+export type IssueCategory =
+  | "schedule"
+  | "assignee"
+  | "estimate"
+  | "traceability"
+  | "delivery"
+  | "iteration";
 export type IssueSeverity = "error" | "warning" | "info";
 export type ViewKind = "quarter" | "sprint";
 
@@ -153,6 +159,7 @@ export interface BoardSummary {
     estimate: number;
     traceability: number;
     delivery: number;
+    iteration: number;
     error: number;
     warning: number;
   };
@@ -162,6 +169,7 @@ export interface BoardSummary {
     estimate: number;
     traceability: number;
     delivery: number;
+    iteration: number;
   };
   assignee: { assigned: number; missing: number; rate: number };
   estimate: {
@@ -215,6 +223,7 @@ export interface SprintLoadPerson {
 export interface PlanningStandards {
   capacity_hours_per_day: number;
   capacity_workdays_per_week: number;
+  capacity_source: "iteration";
   capacity_near_percent: number;
   capacity_over_percent: number;
   estimate_under_percent: number;
@@ -231,8 +240,11 @@ export interface SprintLoadSummary {
   people: SprintLoadPerson[];
 }
 
+export type DeliveryMode = "relation" | "parent" | "local";
+
 export interface BoardResponse {
   scope: BoardScope;
+  delivery_mode: DeliveryMode;
   generated_at: string;
   synced_at: number | null;
   timezone: string;
@@ -248,9 +260,28 @@ export interface BoardResponse {
   sprint_load?: SprintLoadSummary | null;
 }
 
+export interface SharedWorkspaceInfo {
+  available: boolean;
+  configured: boolean;
+  has_settings: boolean;
+  synced_at: number | null;
+  synced_items: number;
+  base_url: string | null;
+  configured_by_name: string;
+  configured_at: number | null;
+}
+
+export interface PermissionCheck {
+  key: string;
+  label: string;
+  ok: boolean;
+  detail: string;
+}
+
 /** The demo login replaces this response shape atomically. */
 export interface SessionBase {
   allow_demo: boolean;
+  shared: SharedWorkspaceInfo;
 }
 
 export interface AnonymousSession extends SessionBase {
@@ -281,9 +312,39 @@ export interface AuthSession extends SessionBase {
   csrf_token: string;
   workspace: WorkspaceMeta;
   timezone: string;
+  can_manage: boolean;
+  active_team: TeamSummary | null;
 }
 
 export type SessionInfo = AnonymousSession | AuthSession;
+
+export interface SetupConnectResponse extends AuthSession {
+  permission_checks: PermissionCheck[];
+}
+
+export interface TeamProjectRef extends ProjectRef {
+  role: string;
+}
+
+export interface TeamSummary {
+  id: string;
+  name: string;
+  description: string;
+  base_url: string;
+  configured: boolean;
+  has_settings: boolean;
+  synced_at: number | null;
+  synced_items: number;
+  projects: TeamProjectRef[];
+  created_by_name: string;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface TeamPayload {
+  name: string;
+  description: string;
+}
 
 export interface WorkitemType {
   id: string;
@@ -311,8 +372,7 @@ export interface WorkspaceSettings {
   requirement_type_ids: string[];
   feature_type_ids: string[];
   child_projects: ChildProjectConfig[];
-  capacity_hours_per_day: number;
-  capacity_workdays_per_week: number;
+  delivery_mode: DeliveryMode;
   capacity_near_percent: number;
   capacity_over_percent: number;
   estimate_under_percent: number;

@@ -366,10 +366,10 @@ export function LinksPage({ session, onSessionExpired, dataRevision = 0 }: Links
           <Workflow size={21} aria-hidden="true" />
         </span>
         <div>
-          <strong>为什么还需要本地交付关联？</strong>
+          <strong>本地手工关联什么时候使用？</strong>
           <p>
-            产品需求 ↔ 特性已经通过 PingCode 原生关联连接；但 PingCode 的父子关系限制在同一个项目内。
-            Traceboard 在本地保存「研发项目特性 → 交付项目用户故事」的交付关系，把产品需求到任务的追溯链补齐。原始工作项不会被修改。
+            这里仅作为兼容方式：当无法在 PingCode 中维护「关联」或子工作项关系时，可在本地手工连接「研发项目特性 → 交付项目用户故事」。
+            只有团队数据源的「交付关系来源」选择「本地手工关联」时，这些关系才参与追溯树；原始工作项不会被修改。
           </p>
         </div>
         <span className="local-badge">
@@ -603,18 +603,28 @@ function LinksHead({
   onRefresh: () => void;
   onNew: () => void;
 }) {
+  const navigate = useNavigate();
   return (
     <div className="page-head plan-head">
       <div>
         <div className="plan-crumbs">
-          <span>规划中心</span>
+          <span>数据源</span>
           <span>/</span>
-          <strong>交付关联</strong>
+          <strong>本地交付关联</strong>
         </div>
-        <h1>交付关联</h1>
-        <p>把研发项目的特性与交付项目的用户故事连接起来；产品需求到特性的关系由 PingCode 原生维护。</p>
+        <h1>本地交付关联</h1>
+        <p>
+          手工维护当前团队的「特性 → 用户故事」关系。仅当团队数据源的交付关系来源选择「本地手工关联」时参与追溯树。
+        </p>
       </div>
       <div className="page-actions">
+        <button
+          type="button"
+          className="btn btn-quiet"
+          onClick={() => navigate("/settings#delivery-relations")}
+        >
+          返回数据源
+        </button>
         <button type="button" className="btn btn-quiet" onClick={onRefresh} disabled={refreshing}>
           <RefreshCw size={16} className={refreshing ? "spin" : undefined} aria-hidden="true" />
           {refreshing ? "刷新中…" : "刷新"}

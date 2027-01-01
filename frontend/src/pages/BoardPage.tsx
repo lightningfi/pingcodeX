@@ -5,17 +5,20 @@ import {
   useRef,
   useState,
 } from "react";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import {
   CalendarDays,
   ChevronDown,
+  ChevronRight,
   ChevronsDownUp,
   ChevronsUpDown,
   CircleAlert,
+  Copy,
   Download,
   Filter,
   FilterX,
   Inbox,
+  LayoutGrid,
   Link2,
   ListTree,
   RefreshCw,
@@ -26,16 +29,18 @@ import {
   UserRoundSearch,
   X,
 } from "lucide-react";
-import { ApiError, api, errorMessage } from "../api";
+import { ApiError, api, errorMessage, setTeamRequestContext } from "../api";
 import { BranchCard } from "../components/BranchCard";
 import { NodeInspector } from "../components/NodeInspector";
 import { useRefreshSync } from "../components/RefreshSync";
 import { useToast } from "../components/Toast";
 import type {
-  AuthSession,
   BoardResponse,
+  DeliveryMode,
   IssueCategory,
   PlanNode,
+  SessionInfo,
+  TeamSummary,
   ViewKind,
 } from "../types";
 import {
@@ -47,17 +52,39 @@ import {
   formatSyncTime,
   initials,
   isPeriodActive,
+  nextQuarterIdFromDay,
   shortCycleDate,
 } from "../utils";
 
 interface BoardPageProps {
-  session: AuthSession;
+  session: SessionInfo;
   onSessionRefresh: () => Promise<void>;
   onSessionExpired: (message: string) => void;
   dataRevision?: number;
+  readOnly?: boolean;
 }
 
 type CategoryFilter = "all" | IssueCategory;
+
+function deliveryModeSourceLabel(mode: DeliveryMode): string {
+  if (mode === "relation") return "PingCode 标准「关联」工作项";
+  if (mode === "parent") return "PingCode 子工作项（父子关系）";
+  return "本地手工关联";
+}
+
+function deliveryChainHint(mode: DeliveryMode): string {
+  if (mode === "relation") {
+    return "需要先建立「产品需求 ↔ 特性」的 PingCode 原生关联，以及特性 → 用户故事的标准「关联」工作项。";
+  }
+  if (mode === "parent") {
+    return "需要先建立「产品需求 ↔ 特性」的 PingCode 原生关联，并把交付项目的用户故事配置为 RND 特性的子工作项。";
+  }
+  return "需要先建立「产品需求 ↔ 特性」的 PingCode 原生关联，以及「特性 → 用户故事」的本地手工关联。";
+}
+
+function manageDeliveryPath(mode: DeliveryMode): string {
+  return mode === "local" ? "/links" : "/settings#delivery-relations";
+}
 
 function collectNodes(nodes: PlanNode[]): PlanNode[] {
   const result: PlanNode[] = [];
@@ -85,16 +112,30 @@ function filterCollection(nodes: PlanNode[], predicate: (node: PlanNode) => bool
     .filter((node): node is PlanNode => node !== null);
 }
 
+function normaliseProjectKey(value: string): string {
+  return value.trim().toLowerCase().replace(/[\s_-]+/g, "");
+}
+
+function boardDirectPath(name: string): string {
+  return `/board/${encodeURIComponent(name)}`;
+}
+
+function countTreeNodes(nodes: PlanNode[]): number {
+  return nodes.reduce((total, node) => total + 1 + countTreeNodes(node.children), 0);
+}
+
 function PageHead({
   syncing,
   exporting,
   canExport,
+  canRefresh,
   onSync,
   onExport,
 }: {
   syncing: boolean;
   exporting: boolean;
   canExport: boolean;
+  canRefresh: boolean;
   onSync: () => void;
   onExport: () => void;
 }) {
@@ -110,16 +151,18 @@ function PageHead({
         <p>季度规划检查任务问题与拆分闭环；Sprint 规划只看当前迭代承诺项的排期与成员负荷。</p>
       </div>
       <div className="page-actions">
-        <button
-          type="button"
-          className="btn btn-quiet"
-          onClick={onSync}
-          disabled={syncing}
-          data-testid="sync-button"
-        >
-          <RefreshCw size={16} aria-hidden="true" className={syncing ? "spin" : undefined} />
-          {syncing ? "同步中…" : "刷新数据"}
-        </button>
+        {canRefresh ? (
+          <button
+            type="button"
+            className="btn btn-quiet"
+            onClick={onSync}
+            disabled={syncing}
+            data-testid="sync-button"
+          >
+            <RefreshCw size={16} aria-hidden="true" className={syncing ? "spin" : undefined} />
+            {syncing ? "同步中…" : "刷新数据"}
+          </button>
+        ) : null}
         <button
           type="button"
           className="btn btn-quiet"
@@ -157,11 +200,15 @@ export function BoardPage({
   onSessionRefresh,
   onSessionExpired,
   dataRevision = 0,
+  readOnly = false,
 }: BoardPageProps) {
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
+  const { projectKey: projectKeyParam } = useParams<{ projectKey?: string }>();
+  const routeProjectKey = projectKeyParam?.trim() || null;
   const { notify } = useToast();
-  const { active: refreshJob, starting: refreshStarting, startRefresh } = useRefreshSync();
+  const { active: refreshJob, starting: refreshStarting, startRefresh, canRefresh } =
+    useRefreshSync();
   const syncing = Boolean(refreshJob) || refreshStarting;
   const view: ViewKind = searchParams.get("view") === "sprint" ? "sprint" : "quarter";
   const periodParam = searchParams.get("period");
@@ -181,6 +228,27 @@ export function BoardPage({
   const [collapsedNodes, setCollapsedNodes] = useState<Set<string>>(new Set());
   const [collapsedRoots, setCollapsedRoots] = useState<Set<string>>(new Set());
   const [selectedNode, setSelectedNode] = useState<PlanNode | null>(null);
+  const [teamInfo, setTeamInfo] = useState<TeamSummary | null>(null);
+  const [teamChecked, setTeamChecked] = useState(!routeProjectKey);
+
+  const scopedProject = useMemo(() => {
+    if (!board || !routeProjectKey || teamInfo) return null;
+    const needle = normaliseProjectKey(routeProjectKey);
+    return (
+      board.projects.find((project) => normaliseProjectKey(project.identifier) === needle) ??
+      board.projects.find((project) => normaliseProjectKey(project.name) === needle) ??
+      null
+    );
+  }, [board, routeProjectKey, teamInfo]);
+  const scopedProjectMissing = Boolean(
+    routeProjectKey && board && teamChecked && !teamInfo && !scopedProject,
+  );
+  const projectScopeIds = useMemo(() => {
+    if (routeProjectKey) return teamInfo || !scopedProject ? [] : [scopedProject.id];
+    if (projectFilter !== "all") return [projectFilter];
+    return [];
+  }, [projectFilter, routeProjectKey, scopedProject, teamInfo]);
+  const projectScopeKey = projectScopeIds.join("|");
 
   const requestSeq = useRef(0);
   const scopeKeyRef = useRef("");
@@ -199,13 +267,14 @@ export function BoardPage({
 
   const fetchBoard = useCallback(
     async (silent = false) => {
+      if (routeProjectKey && !teamChecked) return;
       const seq = ++requestSeq.current;
       if (!silent) setLoading(true);
       setLoadError(null);
       try {
         const response = await api.board(view, periodParam || undefined);
         if (seq !== requestSeq.current) return;
-        const key = `${response.scope.kind}:${response.scope.period_id ?? "none"}`;
+        const key = `${response.scope.kind}:${response.scope.period_id ?? "none"}:${routeProjectKey ?? "all"}`;
         if (scopeKeyRef.current && scopeKeyRef.current !== key) {
           resetViewFilters();
         }
@@ -233,7 +302,7 @@ export function BoardPage({
         if (seq === requestSeq.current && !silent) setLoading(false);
       }
     },
-    [view, periodParam, onSessionExpired, resetViewFilters],
+    [view, periodParam, onSessionExpired, resetViewFilters, routeProjectKey, teamChecked],
   );
 
   useEffect(() => {
@@ -246,9 +315,45 @@ export function BoardPage({
     void fetchBoard(true);
   }, [dataRevision, fetchBoard]);
 
+  useEffect(() => {
+    if (!routeProjectKey) {
+      setTeamInfo(null);
+      setTeamChecked(true);
+      setTeamRequestContext(null);
+      return;
+    }
+    let active = true;
+    setTeamInfo(null);
+    setTeamChecked(false);
+    setTeamRequestContext(null);
+    api
+      .resolveTeam(routeProjectKey)
+      .then((response) => {
+        if (!active) return;
+        setTeamInfo(response.team);
+        setTeamRequestContext(response.team.id);
+        setTeamChecked(true);
+      })
+      .catch((err) => {
+        if (!active) return;
+        if (err instanceof ApiError && err.status === 401) {
+          onSessionExpired(err.message);
+        }
+        // Fall back to legacy project-name/identifier resolution.
+        setTeamInfo(null);
+        setTeamRequestContext(null);
+        setTeamChecked(true);
+      });
+    return () => {
+      active = false;
+      setTeamRequestContext(null);
+    };
+  }, [onSessionExpired, routeProjectKey]);
+
   const ready =
     Boolean(board) &&
     !loading &&
+    teamChecked &&
     board?.scope.kind === view &&
     (!periodParam || board?.scope.period_id === periodParam);
 
@@ -292,6 +397,7 @@ export function BoardPage({
   };
 
   const handleSync = async () => {
+    if (!canRefresh) return;
     await startRefresh();
   };
 
@@ -320,12 +426,22 @@ export function BoardPage({
     }
   };
 
-  const hasFilters =
+  const handleCopyDirectLink = async (url: string) => {
+    try {
+      await navigator.clipboard.writeText(url);
+      notify("已复制 Developer 直达链接", "success");
+    } catch {
+      notify("复制失败，请手动复制地址栏中的链接", "error");
+    }
+  };
+
+  const hasLocalFilters =
     searchText.trim() !== "" ||
     personFilter !== "all" ||
     projectFilter !== "all" ||
     categoryFilter !== "all" ||
     onlyIssues;
+  const hasFilters = routeProjectKey !== null || hasLocalFilters;
 
   const searchTokens = useMemo(
     () => searchText.trim().toLowerCase().split(/\s+/).filter(Boolean),
@@ -353,14 +469,16 @@ export function BoardPage({
       } else if (personFilter !== "all" && node.assignee?.id !== personFilter) {
         return false;
       }
-      if (projectFilter !== "all" && node.project.id !== projectFilter) return false;
+      if (projectScopeIds.length > 0 && !projectScopeIds.includes(node.project.id)) {
+        return false;
+      }
       if (onlyIssues && node.issues.length === 0) return false;
       if (categoryFilter !== "all" && !node.issues.some((issue) => issue.category === categoryFilter)) {
         return false;
       }
       return true;
     },
-    [categoryFilter, onlyIssues, personFilter, projectFilter, searchTokens],
+    [categoryFilter, onlyIssues, personFilter, projectScopeKey, searchTokens],
   );
 
   const filtered = useMemo(() => {
@@ -390,6 +508,11 @@ export function BoardPage({
       matchedCount: new Set(original.filter(predicate).map((node) => node.id)).size,
     };
   }, [board, hasFilters, predicate]);
+
+  const requirementNodes = useMemo(
+    () => (board ? collectNodes(board.requirements) : []),
+    [board],
+  );
 
   const clearAllFilters = () => {
     setSearchText("");
@@ -422,11 +545,7 @@ export function BoardPage({
   const issueOwners = useMemo(() => {
     if (!board) return [];
     const byId = new Map<string, PlanNode>();
-    for (const node of collectNodes([
-      ...board.requirements,
-      ...board.orphan_features,
-      ...board.unlinked_stories,
-    ])) {
+    for (const node of requirementNodes) {
       byId.set(node.id, node);
     }
     const affectedIds = new Set(
@@ -452,7 +571,7 @@ export function BoardPage({
     );
     if (unassigned > 0) owners.push({ id: "unassigned", name: "未分配", count: unassigned });
     return owners;
-  }, [board, categoryFilter]);
+  }, [board, categoryFilter, requirementNodes]);
 
   const toggleNode = (id: string) => {
     setCollapsedNodes((current) => {
@@ -497,6 +616,10 @@ export function BoardPage({
 
   const handleManageLinks = (node: PlanNode) => {
     setSelectedNode(null);
+    if (board?.delivery_mode !== "local") {
+      navigate("/settings#delivery-relations");
+      return;
+    }
     const param = node.role === "feature" ? "feature" : "story";
     navigate(`/links?${param}=${encodeURIComponent(node.id)}`);
   };
@@ -508,6 +631,7 @@ export function BoardPage({
           syncing={syncing}
           exporting={exporting}
           canExport={false}
+          canRefresh={canRefresh}
           onSync={handleSync}
           onExport={handleExport}
         />
@@ -520,11 +644,11 @@ export function BoardPage({
             <h2>计划看板加载失败</h2>
             <p>{loadError.message}</p>
             <div className="state-actions">
-              {loadError.code === "SETTINGS_REQUIRED" ? (
+              {loadError.code === "SETTINGS_REQUIRED" && !readOnly ? (
                 <button type="button" className="btn btn-primary" onClick={() => navigate("/settings")}>
                   前往数据源设置
                 </button>
-              ) : loadError.code === "SYNC_REQUIRED" ? (
+              ) : loadError.code === "SYNC_REQUIRED" && canRefresh ? (
                 <button type="button" className="btn btn-primary" onClick={handleSync} disabled={syncing}>
                   <RefreshCw size={16} aria-hidden="true" />
                   立即同步数据
@@ -553,24 +677,132 @@ export function BoardPage({
   }
 
   const currentBoard = board as BoardResponse;
-  const summary = currentBoard.summary;
+  if (scopedProjectMissing) {
+    const projectOptions = currentBoard.projects.filter((project) => project.identifier || project.name);
+    return (
+      <div data-testid="board-page">
+        <PageHead
+          syncing={syncing}
+          exporting={exporting}
+          canExport={false}
+          canRefresh={canRefresh}
+          onSync={handleSync}
+          onExport={handleExport}
+        />
+        <div className="state-card error-state board-project-missing" role="alert" data-testid="board-project-missing">
+          <span className="state-icon">
+            <CircleAlert size={26} aria-hidden="true" />
+          </span>
+          <span className="eyebrow">TEAM OR PROJECT NOT FOUND</span>
+          <h2>没有找到团队或项目「{routeProjectKey}」</h2>
+          <p>
+            直达地址优先匹配 Scrum Master 创建的团队名称；未匹配时回退到项目名称、编号或去掉空格后的名称。
+            匹配不区分大小写。请确认团队已创建并完成配置，或项目已同步并检查地址拼写。
+          </p>
+          <div className="state-actions">
+            <button type="button" className="btn btn-primary" onClick={() => navigate("/board")}>
+              查看全部追溯树
+            </button>
+            <button type="button" className="btn btn-secondary" onClick={() => navigate("/enter")}>
+              返回角色入口
+            </button>
+          </div>
+          {projectOptions.length > 0 ? (
+            <div className="board-project-options">
+              <span>当前可用项目：</span>
+              {projectOptions.map((project) => (
+                <button
+                  key={project.id}
+                  type="button"
+                  className="btn btn-quiet btn-small"
+                  onClick={() => navigate(`/board/${encodeURIComponent(project.identifier || project.name)}`)}
+                >
+                  {project.name}
+                  {project.identifier ? ` · ${project.identifier}` : ""}
+                </button>
+              ))}
+            </div>
+          ) : null}
+        </div>
+      </div>
+    );
+  }
+
+  const displayIssueCounts: Record<IssueCategory, number> = {
+    schedule: 0,
+    assignee: 0,
+    estimate: 0,
+    traceability: 0,
+    delivery: 0,
+    iteration: 0,
+  };
+  const displayPeopleCounts = new Map<string, { id: string; name: string; count: number }>();
+  const displayProjectCounts = new Map<string, number>();
+  for (const node of requirementNodes) {
+    for (const issue of node.issues) displayIssueCounts[issue.category] += 1;
+    const personKey = node.assignee?.id || "unassigned";
+    const currentPerson = displayPeopleCounts.get(personKey);
+    if (currentPerson) currentPerson.count += 1;
+    else {
+      displayPeopleCounts.set(personKey, {
+        id: personKey,
+        name: node.assignee?.name || "未分配",
+        count: 1,
+      });
+    }
+    displayProjectCounts.set(node.project.id, (displayProjectCounts.get(node.project.id) ?? 0) + 1);
+  }
+  const displayPeople = [...displayPeopleCounts.values()].sort((left, right) =>
+    left.name.localeCompare(right.name, "zh-CN"),
+  );
+  const displayProjects = currentBoard.projects
+    .filter((project) => displayProjectCounts.has(project.id))
+    .map((project) => ({ ...project, count: displayProjectCounts.get(project.id) ?? project.count }));
   const scope = currentBoard.scope;
+  const activeTeam = teamInfo;
+  const targetProject = activeTeam
+    ? null
+    : routeProjectKey
+      ? scopedProject
+      : projectFilter !== "all"
+        ? currentBoard.projects.find((project) => project.id === projectFilter) ?? null
+        : null;
+  const deliveryProjects = activeTeam
+    ? activeTeam.projects.filter((project) => project.role === "交付项目")
+    : targetProject?.role === "child"
+      ? [targetProject]
+      : [];
+  const parentProject =
+    activeTeam?.projects.find((project) => project.role === "研发项目") ??
+    currentBoard.projects.find((project) => project.role === "parent") ??
+    null;
+  const deliveryLabel = deliveryProjects.map((project) => project.identifier || project.name).join("/");
+  const scopeDisplayName = activeTeam?.name ?? targetProject?.name ?? "";
+  const compactTargetName = targetProject?.name.replace(/\s+/g, "") || "";
+  const directProjectSlug = targetProject
+    ? /^[A-Za-z0-9._-]+$/.test(compactTargetName)
+      ? compactTargetName
+      : targetProject.identifier || compactTargetName
+    : "";
+  const directPath = activeTeam
+    ? boardDirectPath(activeTeam.name)
+    : directProjectSlug
+      ? `/board/${encodeURIComponent(directProjectSlug)}`
+      : null;
+  const directDisplayPath = activeTeam ? `/board/${activeTeam.name}` : directPath;
+  const directLink = directPath ? `${window.location.origin}${directPath}` : null;
   const activeCycle = currentBoard.periods.sprints.find((cycle) => cycle.id === scope.period_id);
   const isCurrentPeriod = isPeriodActive(view, scope.period_id, currentBoard.periods);
-  const totalIssues = summary.issue_counts.error + summary.issue_counts.warning;
-  const hasAnyContent =
-    currentBoard.requirements.length > 0 ||
-    currentBoard.orphan_features.length > 0 ||
-    currentBoard.unlinked_stories.length > 0;
-  const filterHasContent =
-    filtered.requirements.length > 0 ||
-    filtered.orphanFeatures.length > 0 ||
-    filtered.unlinkedStories.length > 0;
+  const totalIssues = Object.values(displayIssueCounts).reduce((total, count) => total + count, 0);
+  const workspaceHasRequirementRoots = currentBoard.requirements.length > 0;
+  const hasAnyContent = currentBoard.requirements.length > 0;
+  const filterHasContent = filtered.requirements.length > 0;
   const checkTabs: { key: IssueCategory; label: string }[] = [
     { key: "schedule", label: "时间冲突" },
     { key: "assignee", label: "负责人缺失" },
     { key: "estimate", label: "预估工时缺失" },
     ...(view === "quarter" ? [{ key: "delivery" as const, label: "拆分闭环" }] : []),
+    { key: "iteration", label: "迭代设置" },
     { key: "traceability", label: "追溯缺口" },
   ];
 
@@ -584,7 +816,17 @@ export function BoardPage({
           }`,
         }));
 
-  const visibleUniqueCount = hasFilters ? filtered.visibleCount : summary.total_items;
+  const visibleUniqueCount = hasFilters
+    ? countTreeNodes(filtered.requirements)
+    : countTreeNodes(currentBoard.requirements);
+  const directExcludedParts: string[] = [];
+  if (filtered.orphanFeatures.length > 0) {
+    directExcludedParts.push(`${filtered.orphanFeatures.length} 条未关联产品需求的特性`);
+  }
+  if (filtered.unlinkedStories.length > 0) {
+    directExcludedParts.push(`${filtered.unlinkedStories.length} 条未接入特性的用户故事`);
+  }
+  const directExcludedSummary = directExcludedParts.join("、");
 
   return (
     <div data-testid="board-page">
@@ -592,9 +834,44 @@ export function BoardPage({
         syncing={syncing}
         exporting={exporting}
         canExport
+        canRefresh={canRefresh}
         onSync={handleSync}
         onExport={handleExport}
       />
+
+      <div className="trace-scope-bar" data-testid="board-scope-bar">
+        <div className="trace-hierarchy" data-testid="trace-hierarchy">
+          <span className="trace-hierarchy-title">追溯树</span>
+          <span className="trace-level trace-level-requirement">产品需求</span>
+          <ChevronRight size={14} aria-hidden="true" />
+          <span className="trace-level trace-level-feature">
+            {parentProject?.identifier ? `${parentProject.identifier} ` : ""}特性
+          </span>
+          <ChevronRight size={14} aria-hidden="true" />
+          <span className="trace-level trace-level-story">
+            {deliveryLabel ? `${deliveryLabel} ` : ""}用户故事
+          </span>
+          <ChevronRight size={14} aria-hidden="true" />
+          <span className="trace-level trace-level-task">工作项</span>
+        </div>
+        {directLink && directDisplayPath ? (
+          <div className="board-direct-link" data-testid="board-direct-link">
+            <span>团队成员直达{activeTeam ? ` · ${activeTeam.name}` : ""}</span>
+            <code>{directDisplayPath}</code>
+            <button
+              type="button"
+              className="btn btn-quiet btn-small"
+              data-testid="copy-direct-link"
+              onClick={() => void handleCopyDirectLink(directLink)}
+            >
+              <Copy size={14} aria-hidden="true" />
+              复制链接
+            </button>
+          </div>
+        ) : (
+          <span className="trace-scope-hint">从产品需求根节点向下展开；选择项目后可生成 Developer 直达链接</span>
+        )}
+      </div>
 
       <div className="board-toolbar card">
         <div className="scope-bar toolbar-main">
@@ -620,7 +897,10 @@ export function BoardPage({
             Sprint 规划
           </button>
         </div>
-        <div className="period-picker">
+        <div
+          className="period-picker"
+          title="默认规则：季度结束前 30 天内选中下一季度，否则选中当前季度；可手动切换"
+        >
           <CalendarDays size={17} aria-hidden="true" />
           <label htmlFor="period-select" className="sr-only">
             选择计划周期
@@ -653,7 +933,13 @@ export function BoardPage({
               </span>
             ) : null}
             <span className={cn("scope-current-badge", isCurrentPeriod && "is-current")}>
-              {isCurrentPeriod ? (view === "sprint" ? "进行中" : "本季度") : "非当前周期"}
+              {isCurrentPeriod
+                ? view === "sprint"
+                  ? "进行中"
+                  : "本季度"
+                : view === "quarter" && scope.period_id === nextQuarterIdFromDay(currentBoard.today)
+                  ? "下一季度"
+                  : "非当前周期"}
             </span>
           </div>
         ) : null}
@@ -692,7 +978,7 @@ export function BoardPage({
                   onClick={() => toggleCategory(tab.key)}
                 >
                   {tab.label}
-                  <span className="check-count">{summary.issue_counts[tab.key]}</span>
+                  <span className="check-count">{displayIssueCounts[tab.key]}</span>
                 </button>
               ))}
             </div>
@@ -755,7 +1041,8 @@ export function BoardPage({
             <div>
               <h2>成员负荷</h2>
               <p>
-                只看本 Sprint 的叶子任务预估；{currentBoard.sprint_load.workdays} 个工作日 ×{" "}
+                只看本 Sprint 的叶子任务预估；按迭代起止日期自动计算{" "}
+                {currentBoard.sprint_load.workdays} 个工作日 ×{" "}
                 {currentBoard.sprint_load.standards.capacity_hours_per_day}h ={" "}
                 {formatHours(currentBoard.sprint_load.capacity_hours)}h / 人
                 {currentBoard.sprint_load.missing_estimate_task_count > 0
@@ -764,9 +1051,11 @@ export function BoardPage({
                 。
               </p>
             </div>
-            <button type="button" className="btn btn-quiet btn-small" onClick={() => navigate("/settings")}>
-              调整标准
-            </button>
+            {!readOnly ? (
+              <button type="button" className="btn btn-quiet btn-small" onClick={() => navigate("/settings")}>
+                调整标准
+              </button>
+            ) : null}
           </div>
           {currentBoard.sprint_load.people.length > 0 ? (
             <div className="sprint-load-list">
@@ -859,7 +1148,7 @@ export function BoardPage({
               >
                 <option value="all">全部负责人</option>
                 <option value="unassigned">未分配负责人</option>
-                {currentBoard.people.map((person) => (
+                {displayPeople.map((person) => (
                   <option key={person.id} value={person.id}>
                     {person.name} · {person.count}
                   </option>
@@ -867,26 +1156,38 @@ export function BoardPage({
               </select>
               <ChevronDown size={14} aria-hidden="true" className="select-chevron" />
             </div>
-            <div className="filter-select">
-              <ListTree size={16} aria-hidden="true" />
-              <label htmlFor="project-filter" className="sr-only">
-                按项目筛选
-              </label>
-              <select
-                id="project-filter"
-                data-testid="project-filter"
-                value={projectFilter}
-                onChange={(event) => setProjectFilter(event.target.value)}
+            {activeTeam ? (
+              <div
+                className="filter-select board-scope-pill"
+                data-testid="board-scope-pill"
+                title={`团队配置项目：${activeTeam.projects.map((project) => project.name).join("、") || "尚未配置"}`}
               >
-                <option value="all">全部项目</option>
-                {currentBoard.projects.map((project) => (
-                  <option key={project.id} value={project.id}>
-                    {project.name} · {project.count}
-                  </option>
-                ))}
-              </select>
-              <ChevronDown size={14} aria-hidden="true" className="select-chevron" />
-            </div>
+                <LayoutGrid size={16} aria-hidden="true" />
+                <span>团队 · {activeTeam.name}</span>
+              </div>
+            ) : (
+              <div className="filter-select">
+                <ListTree size={16} aria-hidden="true" />
+                <label htmlFor="project-filter" className="sr-only">
+                  按项目筛选
+                </label>
+                <select
+                  id="project-filter"
+                  data-testid="project-filter"
+                  value={routeProjectKey ? scopedProject?.id ?? "" : projectFilter}
+                  onChange={(event) => setProjectFilter(event.target.value)}
+                  disabled={Boolean(routeProjectKey)}
+                >
+                  <option value="all">全部项目</option>
+                  {displayProjects.map((project) => (
+                    <option key={project.id} value={project.id}>
+                      {project.name} · {project.count}
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown size={14} aria-hidden="true" className="select-chevron" />
+              </div>
+            )}
             <button
               type="button"
               className={cn("issues-only-toggle", onlyIssues && "is-active")}
@@ -898,7 +1199,7 @@ export function BoardPage({
               <CircleAlert size={14} aria-hidden="true" />
               只看问题项
             </button>
-            {hasFilters ? (
+            {hasLocalFilters ? (
               <button type="button" className="clear-filters-btn" onClick={clearAllFilters}>
                 <FilterX size={15} aria-hidden="true" />
                 清除筛选
@@ -914,7 +1215,7 @@ export function BoardPage({
               收起全部
             </button>
           </div>
-          {hasFilters ? (
+          {hasLocalFilters ? (
             <div className="filter-result-line" role="status" data-testid="filter-result-line">
               <span>
                 {onlyIssues ? "仅问题项 · " : ""}
@@ -935,10 +1236,14 @@ export function BoardPage({
             <Inbox size={26} aria-hidden="true" />
           </span>
           <span className="eyebrow">{scope.start ? "NOTHING PLANNED YET" : "NO SPRINT WINDOW"}</span>
-          <h2>{scope.start ? "这个周期还没有排期内容" : "还没有可用的 Sprint 窗口"}</h2>
+          <h2>{scope.start ? "这个周期还没有产品需求追溯树" : "还没有可用的 Sprint 窗口"}</h2>
           {scope.start ? (
             <p>
-              当前周期内没有与追溯链相交的工作项。可以尝试切换其他周期，或者刷新数据获取 PingCode 的最新排期。
+              追溯检查只从产品需求根节点开始展示。
+              {directExcludedSummary
+                ? `另有 ${directExcludedSummary} 未接入产品需求链，未在本页展开。`
+                : "当前周期内没有与产品需求追溯链相交的工作项。"}
+              可以尝试切换其他周期，或者刷新数据获取 PingCode 的最新排期。
             </p>
           ) : (
             <p>
@@ -951,15 +1256,49 @@ export function BoardPage({
                 <Target size={16} aria-hidden="true" />
                 查看季度规划
               </button>
-            ) : (
+            ) : canRefresh ? (
               <button type="button" className="btn btn-primary" onClick={handleSync} disabled={syncing}>
                 <RefreshCw size={16} aria-hidden="true" />
                 刷新数据
               </button>
-            )}
-            <button type="button" className="btn btn-secondary" onClick={() => navigate("/settings")}>
-              检查数据源设置
+            ) : null}
+            {!readOnly ? (
+              <button type="button" className="btn btn-secondary" onClick={() => navigate("/settings")}>
+                检查数据源设置
+              </button>
+            ) : null}
+          </div>
+        </div>
+      ) : routeProjectKey && filtered.requirements.length === 0 ? (
+        <div className="state-card empty-state" data-testid="board-scoped-empty">
+          <span className="state-icon">
+            <ListTree size={26} aria-hidden="true" />
+          </span>
+          <span className="eyebrow">NO REQUIREMENT ROOT</span>
+          <h2>{scopeDisplayName || "当前范围"} 在当前周期还没有产品需求追溯树</h2>
+          <p>
+            {workspaceHasRequirementRoots
+              ? deliveryChainHint(currentBoard.delivery_mode)
+              : "当前工作区没有可用的产品需求根节点：请 Scrum Master 在数据源中确认选择了包含产品需求的产品并重新保存、同步，同时检查产品需求与特性的 PingCode 原生关联。"}
+            当前项目内还有 {filtered.unlinkedStories.length} 条未接入产品需求的故事，可在完整追溯检查中处理。
+          </p>
+          <div className="state-actions">
+            <button type="button" className="btn btn-primary" onClick={() => navigate("/board")}>
+              查看全部追溯树
             </button>
+            {readOnly ? (
+              <button type="button" className="btn btn-secondary" onClick={() => navigate("/setup?reauth=1")}>
+                Scrum Master 登录
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => navigate(manageDeliveryPath(currentBoard.delivery_mode))}
+              >
+                {currentBoard.delivery_mode === "local" ? "管理本地交付关联" : "调整交付关系来源"}
+              </button>
+            )}
           </div>
         </div>
       ) : hasFilters && !filterHasContent ? (
@@ -1012,62 +1351,24 @@ export function BoardPage({
             </section>
           ) : null}
 
-          {filtered.orphanFeatures.length > 0 ? (
-            <section className="plan-section orphan-section" aria-label="未关联产品需求的特性">
-              <div className="section-heading section-heading-warning">
-                <div>
-                  <h2>未关联产品需求的特性</h2>
-                  <span className="section-count">{filtered.orphanFeatures.length} 条</span>
-                </div>
-                <p>这些特性还没有和产品管理中的产品需求建立关联，属于追溯链断点，建议在 PingCode 补齐。</p>
-              </div>
-              <div className="branch-list">
-                {filtered.orphanFeatures.map((root) => (
-                  <BranchCard
-                    key={root.id}
-                    root={root}
-                    variant="orphan-feature"
-                    collapsed={hasFilters ? false : collapsedRoots.has(root.id)}
-                    onToggleRoot={() => toggleRoot(root.id)}
-                    collapsedNodes={collapsedNodes}
-                    onToggleNode={toggleNode}
-                    onSelect={setSelectedNode}
-                    onFilterOwner={toggleIssueOwner}
-                    forceExpanded={hasFilters}
-                    isFiltering={hasFilters}
-                  />
-                ))}
-              </div>
-            </section>
-          ) : null}
-
-          {filtered.unlinkedStories.length > 0 ? (
-            <section className="plan-section unlinked-section" aria-label="待关联特性的用户故事">
-              <div className="section-heading section-heading-warning">
-                <div>
-                  <h2>待关联特性的用户故事</h2>
-                  <span className="section-count">{filtered.unlinkedStories.length} 条</span>
-                </div>
-                <p>这些交付故事还没有关联到特性。前往「交付关联」把它们接入追溯链。</p>
-              </div>
-              <div className="branch-list">
-                {filtered.unlinkedStories.map((root) => (
-                  <BranchCard
-                    key={root.id}
-                    root={root}
-                    variant="unlinked-story"
-                    collapsed={hasFilters ? false : collapsedRoots.has(root.id)}
-                    onToggleRoot={() => toggleRoot(root.id)}
-                    collapsedNodes={collapsedNodes}
-                    onToggleNode={toggleNode}
-                    onSelect={setSelectedNode}
-                    onFilterOwner={toggleIssueOwner}
-                    forceExpanded={hasFilters}
-                    isFiltering={hasFilters}
-                  />
-                ))}
-              </div>
-            </section>
+          {directExcludedSummary ? (
+            <div className="board-scope-note" role="note" data-testid="board-omitted-note">
+              <CircleAlert size={15} aria-hidden="true" />
+              <span>
+                追溯检查只展示从产品需求根节点出发的树。另有 {directExcludedSummary}
+                未接入产品需求链，未在本页展开；请补齐 PingCode 的产品需求 ↔ 特性原生关联，以及特性 → 用户故事的
+                {deliveryModeSourceLabel(currentBoard.delivery_mode)}。
+              </span>
+              {!readOnly ? (
+                <button
+                  type="button"
+                  className="btn btn-quiet btn-small"
+                  onClick={() => navigate(manageDeliveryPath(currentBoard.delivery_mode))}
+                >
+                  {currentBoard.delivery_mode === "local" ? "管理本地交付关联" : "调整交付关系来源"}
+                </button>
+              ) : null}
+            </div>
           ) : null}
           <div className="board-footnote">
             <span>
@@ -1076,17 +1377,18 @@ export function BoardPage({
             </span>
             <span>
               <Link2 size={14} aria-hidden="true" />
-              特性 → 用户故事为本地交付关联；产品需求 ↔ 特性、工单 ↔ 产品需求来自 PingCode 原生关联
+              特性 → 用户故事来自{deliveryModeSourceLabel(currentBoard.delivery_mode)}；产品需求 ↔
+              特性、工单 ↔ 产品需求来自 PingCode 原生关联
             </span>
           </div>
         </>
       )}
 
-      <NodeInspector
-        node={selectedNode}
-        onClose={() => setSelectedNode(null)}
-        onManageLinks={handleManageLinks}
-      />
+        <NodeInspector
+          node={selectedNode}
+          onClose={() => setSelectedNode(null)}
+          onManageLinks={readOnly ? undefined : handleManageLinks}
+        />
     </div>
   );
 }

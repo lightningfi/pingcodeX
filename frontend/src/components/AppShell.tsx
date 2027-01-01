@@ -1,33 +1,49 @@
 import { useState, type ReactNode } from "react";
 import { NavLink, useLocation } from "react-router-dom";
 import {
+  ArrowLeftRight,
   BookOpen,
   CalendarRange,
+  KeyRound,
   LayoutDashboard,
+  LayoutGrid,
   ListTree,
   LogOut,
+  Repeat2,
   Settings2,
   ShieldCheck,
-  Workflow,
 } from "lucide-react";
 import { Brand } from "./Brand";
 import { RefreshProgressStrip } from "./RefreshSync";
 import { SidePanel } from "./SidePanel";
-import type { AuthSession } from "../types";
+import type { SessionInfo } from "../types";
 import { avatarTone, cn, initials } from "../utils";
 
+export type WorkspaceRole = "scrum_master" | "developer";
+
 interface AppShellProps {
-  session: AuthSession;
-  onLogout: () => Promise<void>;
+  session: SessionInfo;
+  role: WorkspaceRole;
+  readOnly?: boolean;
+  onLogout?: () => Promise<void>;
   children: ReactNode;
 }
 
-const NAV_ITEMS = [
+const SCRUM_MASTER_NAV = [
   { to: "/team", label: "团队计划", icon: CalendarRange },
+  { to: "/teams", label: "团队", icon: LayoutGrid },
   { to: "/board", label: "追溯检查", icon: ListTree },
   { to: "/whiteboard", label: "规划白板", icon: LayoutDashboard },
-  { to: "/links", label: "交付关联", icon: Workflow },
   { to: "/settings", label: "数据源", icon: Settings2 },
+];
+
+const SCRUM_MASTER_READONLY_NAV = [
+  { to: "/team", label: "团队计划", icon: CalendarRange },
+  { to: "/board", label: "追溯检查", icon: ListTree },
+];
+
+const DEVELOPER_NAV = [
+  { to: "/developer", label: "我的计划", icon: CalendarRange },
 ];
 
 function RulesContent() {
@@ -37,12 +53,12 @@ function RulesContent() {
         <h3>追溯链如何组织</h3>
         <p>
           产品管理中的<strong>工单</strong>评审后转为<strong>产品需求</strong>，产品需求通过 PingCode
-          原生关联挂接到研发项目的<strong>特性</strong>；特性再通过 Traceboard 的本地交付关联挂接到交付项目的
+          原生关联挂接到研发项目的<strong>特性</strong>；特性再按团队数据源选择的交付关系来源挂接到交付项目的
           <strong>用户故事</strong>，故事沿 PingCode 原生父子关系展开<strong>任务</strong>。
         </p>
         <p className="rule-note">
-          工单与产品需求、产品需求与特性之间的关系直接读取 PingCode 原生关联；只有跨项目的「特性 →
-          用户故事」保存在本工具中。
+          工单与产品需求、产品需求与特性之间的关系直接读取 PingCode 原生关联；「特性 → 用户故事」可在团队数据源中选择
+          PingCode 标准关联、子工作项（父子关系）或本地手工关联。
         </p>
       </section>
       <section>
@@ -101,16 +117,29 @@ function RulesContent() {
   );
 }
 
-export function AppShell({ session, onLogout, children }: AppShellProps) {
+export function AppShell({ session, role, readOnly = false, onLogout, children }: AppShellProps) {
   const location = useLocation();
   const [rulesOpen, setRulesOpen] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
-  const workspaceLabel = session.demo
-    ? "演示数据"
-    : session.base_url.replace(/^https?:\/\//, "");
+  const roleLabel =
+    role === "developer" ? "Developer" : readOnly ? "团队成员" : "Scrum Master";
+  const isGuest = !session.authenticated;
+  const sharedBaseUrl = session.shared.base_url?.replace(/^https?:\/\//, "") || "共享工作区";
+  const workspaceLabel = session.authenticated
+    ? session.demo
+      ? "演示数据"
+      : session.active_team?.name || session.base_url.replace(/^https?:\/\//, "")
+    : sharedBaseUrl;
+  const navItems =
+    role === "developer"
+      ? DEVELOPER_NAV
+      : readOnly
+        ? SCRUM_MASTER_READONLY_NAV
+        : SCRUM_MASTER_NAV;
+  const homePath = role === "developer" ? "/developer" : "/team";
 
   const handleLogout = async () => {
-    if (loggingOut) return;
+    if (loggingOut || !onLogout) return;
     setLoggingOut(true);
     try {
       await onLogout();
@@ -123,11 +152,11 @@ export function AppShell({ session, onLogout, children }: AppShellProps) {
     <div className="app-shell top-shell">
       <header className="topbar">
         <div className="topbar-inner">
-          <NavLink to="/board" className="topbar-brand" aria-label="Traceboard 计划检查">
+          <NavLink to={homePath} className="topbar-brand" aria-label="Traceboard 计划检查">
             <Brand compact />
           </NavLink>
           <nav className="topnav" aria-label="主导航">
-            {NAV_ITEMS.map((item) => {
+            {navItems.map((item) => {
               const Icon = item.icon;
               return (
                 <NavLink
@@ -143,6 +172,9 @@ export function AppShell({ session, onLogout, children }: AppShellProps) {
             })}
           </nav>
           <div className="topbar-actions">
+            <span className="topbar-role-chip" data-testid="workspace-role">
+              {roleLabel}
+            </span>
             <button
               type="button"
               className="topbar-help"
@@ -152,25 +184,54 @@ export function AppShell({ session, onLogout, children }: AppShellProps) {
               <BookOpen size={15} aria-hidden="true" />
               校验口径
             </button>
+            <NavLink
+              to="/enter"
+              className="topbar-help topbar-switch"
+              data-testid="switch-role"
+              title="切换功能入口"
+            >
+              <ArrowLeftRight size={15} aria-hidden="true" />
+              切换角色
+            </NavLink>
+            {isGuest ? (
+              <NavLink
+                to="/setup?reauth=1"
+                className="topbar-help topbar-sm-login"
+                data-testid="sm-login"
+              >
+                <KeyRound size={15} aria-hidden="true" />
+                SM 登录
+              </NavLink>
+            ) : null}
             <div className="topbar-user">
-              <span className={`avatar avatar-small ${avatarTone(session.user.id || session.user.name)}`}>
-                {initials(session.user.name)}
-              </span>
+              {session.authenticated ? (
+                <span className={`avatar avatar-small ${avatarTone(session.user.id || session.user.name)}`}>
+                  {initials(session.user.name)}
+                </span>
+              ) : (
+                <span className="avatar avatar-small role-avatar">
+                  {role === "developer" ? "DV" : "SM"}
+                </span>
+              )}
               <div className="topbar-user-copy">
-                <strong>{session.user.name}</strong>
+                <strong>
+                  {session.authenticated ? session.user.name : readOnly ? `${roleLabel} 只读视图` : roleLabel}
+                </strong>
                 <small>{workspaceLabel}</small>
               </div>
-              <button
-                type="button"
-                className="icon-btn topbar-logout"
-                data-testid="logout-button"
-                aria-label="退出登录"
-                title="退出登录"
-                disabled={loggingOut}
-                onClick={handleLogout}
-              >
-                <LogOut size={17} aria-hidden="true" />
-              </button>
+              {session.authenticated && onLogout ? (
+                <button
+                  type="button"
+                  className="icon-btn topbar-logout"
+                  data-testid="logout-button"
+                  aria-label="退出登录"
+                  title="退出登录"
+                  disabled={loggingOut}
+                  onClick={handleLogout}
+                >
+                  <LogOut size={17} aria-hidden="true" />
+                </button>
+              ) : null}
             </div>
           </div>
         </div>
@@ -183,8 +244,17 @@ export function AppShell({ session, onLogout, children }: AppShellProps) {
       </main>
 
       <footer className="app-footer">
-        <ShieldCheck size={13} aria-hidden="true" />
-        只读访问 PingCode · 跨项目交付关联仅保存在本地
+        {role === "developer" ? (
+          <>
+            <Repeat2 size={13} aria-hidden="true" />
+            Developer 只读计划视图 · 配置由 Scrum Master 维护
+          </>
+        ) : (
+          <>
+            <ShieldCheck size={13} aria-hidden="true" />
+            只读访问 PingCode · 交付关系来源按团队独立配置
+          </>
+        )}
       </footer>
 
       <SidePanel

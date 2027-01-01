@@ -28,6 +28,7 @@ import type {
   CatalogProject,
   CatalogResponse,
   ChildProjectConfig,
+  DeliveryMode,
   WorkitemType,
   WorkspaceSettings,
 } from "../types";
@@ -189,11 +190,15 @@ export function SettingsPage({
   const [childSearch, setChildSearch] = useState("");
   const formInitialized = useRef(false);
   const [savedOnce, setSavedOnce] = useState(false);
-  const [capacityHoursPerDay, setCapacityHoursPerDay] = useState("8");
-  const [capacityWorkdaysPerWeek, setCapacityWorkdaysPerWeek] = useState("5");
   const [capacityNearPercent, setCapacityNearPercent] = useState("90");
   const [capacityOverPercent, setCapacityOverPercent] = useState("100");
   const [estimateUnderPercent, setEstimateUnderPercent] = useState("95");
+  const [deliveryMode, setDeliveryMode] = useState<DeliveryMode>("relation");
+  const [credentialOpen, setCredentialOpen] = useState(false);
+  const [credentialToken, setCredentialToken] = useState("");
+  const [credentialSaving, setCredentialSaving] = useState(false);
+  const [credentialError, setCredentialError] = useState<string | null>(null);
+  const [credentialSuccess, setCredentialSuccess] = useState<string | null>(null);
 
   const applyCatalog = useCallback((response: CatalogResponse, overwriteForm = false) => {
     setCatalog(response);
@@ -223,8 +228,7 @@ export function SettingsPage({
       }
       setChildConfigs(nextConfigs);
       setChildIds(validChildren.map((child) => child.project_id));
-      setCapacityHoursPerDay(String(settings.capacity_hours_per_day ?? 8));
-      setCapacityWorkdaysPerWeek(String(settings.capacity_workdays_per_week ?? 5));
+      setDeliveryMode(settings.delivery_mode ?? "relation");
       setCapacityNearPercent(String(settings.capacity_near_percent ?? 90));
       setCapacityOverPercent(String(settings.capacity_over_percent ?? 100));
       setEstimateUnderPercent(String(settings.estimate_under_percent ?? 95));
@@ -246,16 +250,17 @@ export function SettingsPage({
     setFeatureIds(suggestedParent ? autoFeatureTypes(suggestedParent.types) : []);
     setChildIds([]);
     setChildConfigs({});
+    setDeliveryMode("relation");
   }, []);
 
   const loadCatalog = useCallback(
-    async (refresh = false) => {
+    async (refresh = false, overwriteForm = false) => {
       if (refresh) setCatalogRefreshing(true);
       else setLoading(true);
       setCatalogError(null);
       try {
         const response = await api.catalog(refresh);
-        applyCatalog(response, false);
+        applyCatalog(response, overwriteForm);
       } catch (err) {
         if (err instanceof ApiError && err.status === 401) {
           onSessionExpired(err.message);
@@ -283,6 +288,13 @@ export function SettingsPage({
     // Only run once on mount; refreshes are explicit.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    setCredentialOpen(false);
+    setCredentialToken("");
+    setCredentialError(null);
+    setCredentialSuccess(null);
+  }, [session.active_team?.id]);
 
   const projects = catalog?.projects ?? [];
   const products = catalog?.products ?? [];
@@ -386,19 +398,17 @@ export function SettingsPage({
       requirement_type_ids: [],
       feature_type_ids: featureIds,
       child_projects: childProjects,
-      capacity_hours_per_day: Number(capacityHoursPerDay),
-      capacity_workdays_per_week: Number(capacityWorkdaysPerWeek),
+      delivery_mode: deliveryMode,
       capacity_near_percent: Number(capacityNearPercent),
       capacity_over_percent: Number(capacityOverPercent),
       estimate_under_percent: Number(estimateUnderPercent),
     };
   }, [
-    capacityHoursPerDay,
     capacityNearPercent,
     capacityOverPercent,
-    capacityWorkdaysPerWeek,
     childConfigs,
     childIds,
+    deliveryMode,
     estimateUnderPercent,
     featureIds,
     parentId,
@@ -423,14 +433,6 @@ export function SettingsPage({
       if (config.storyIds.some((typeId) => config.taskIds.includes(typeId))) {
         return `交付项目「${project?.name ?? id}」的同一种类型不能同时作为用户故事和任务。`;
       }
-    }
-    const hoursPerDay = Number(capacityHoursPerDay);
-    if (!Number.isFinite(hoursPerDay) || hoursPerDay < 1 || hoursPerDay > 24) {
-      return "每日可用工时应为 1–24 之间的小时数。";
-    }
-    const workdays = Number(capacityWorkdaysPerWeek);
-    if (!Number.isInteger(workdays) || workdays < 1 || workdays > 7) {
-      return "每周工作天数应为 1–7 的整数。";
     }
     const near = Number(capacityNearPercent);
     const over = Number(capacityOverPercent);
@@ -472,7 +474,7 @@ export function SettingsPage({
         return;
       }
       if (job.status === "succeeded") {
-        navigate("/board");
+        navigate("/team");
       } else {
         await onSessionRefresh();
         setFormError(
@@ -501,6 +503,40 @@ export function SettingsPage({
     await startRefresh();
   };
 
+  const updateTeamCredential = async () => {
+    const team = session.active_team;
+    if (credentialSaving || !team) return;
+    const token = credentialToken.trim();
+    if (token.length < 8) {
+      setCredentialError("请输入有效的 PingCode 个人访问令牌。");
+      return;
+    }
+    setCredentialSaving(true);
+    setCredentialError(null);
+    setCredentialSuccess(null);
+    let saved = false;
+    try {
+      await api.updateTeamCredential(team.id, token);
+      saved = true;
+      await api.switchTeam(team.id);
+      await onSessionRefresh();
+      setCredentialToken("");
+      setCredentialSuccess(
+        "当前团队的令牌已更新并通过目录读取验证，且已绑定到当前团队；之后也可用它登录进入该团队。其他团队不受影响。",
+      );
+      notify(`团队「${team.name}」的令牌已更新`, "success");
+      await loadCatalog(true, true);
+    } catch (err) {
+      setCredentialError(
+        saved
+          ? `令牌已保存，但当前会话刷新失败：${errorMessage(err, "请刷新页面后重试。")}`
+          : errorMessage(err, "更新团队令牌失败，请稍后重试。"),
+      );
+    } finally {
+      setCredentialSaving(false);
+    }
+  };
+
   if (loading) {
     return (
       <div data-testid="settings-page">
@@ -508,6 +544,9 @@ export function SettingsPage({
           refreshing={catalogRefreshing}
           onRefresh={() => void loadCatalog(true)}
           disabled
+          teamName={session.active_team?.name}
+          teamBaseUrl={session.active_team?.base_url}
+          onSwitchTeam={() => navigate("/teams")}
         />
         <div className="settings-layout">
           <div className="settings-main">
@@ -530,6 +569,9 @@ export function SettingsPage({
           refreshing={catalogRefreshing}
           onRefresh={() => void loadCatalog(true)}
           disabled={catalogRefreshing}
+          teamName={session.active_team?.name}
+          teamBaseUrl={session.active_team?.base_url}
+          onSwitchTeam={() => navigate("/teams")}
         />
         <div className="state-card error-state" role="alert">
           <span className="state-icon">
@@ -542,8 +584,8 @@ export function SettingsPage({
             <button type="button" className="btn btn-primary" onClick={() => void loadCatalog(false)}>
               重试
             </button>
-            <button type="button" className="btn btn-secondary" onClick={() => navigate("/board")}>
-              返回计划看板
+            <button type="button" className="btn btn-secondary" onClick={() => navigate("/team")}>
+              返回团队计划
             </button>
           </div>
         </div>
@@ -568,6 +610,9 @@ export function SettingsPage({
         refreshing={catalogRefreshing}
         onRefresh={() => void loadCatalog(true)}
         disabled={catalogRefreshing || busy}
+        teamName={session.active_team?.name}
+        teamBaseUrl={session.active_team?.base_url}
+        onSwitchTeam={() => navigate("/teams")}
       />
 
       {isFirstSetup ? (
@@ -576,12 +621,12 @@ export function SettingsPage({
             <Sparkles size={19} aria-hidden="true" />
           </span>
           <div>
-            <strong>首次配置：连接产品管理、研发项目与交付项目</strong>
+            <strong>首次配置：定义团队的任务管理关系</strong>
             <p>
-              选择产品管理中的产品作为需求来源，再指定承载特性的研发项目和交付故事、任务的项目，确认对应的工作项类型。保存后会自动执行第一次同步。
+              令牌已验证并安全保存。选择产品管理中的产品作为需求来源，再指定承载特性的研发项目和交付故事、任务的项目，确认对应的工作项类型。保存后会自动执行第一次同步，完成后其他成员即可免登录进入各自视图。
             </p>
           </div>
-          <span className="onboarding-steps">1 选产品 <ArrowRight size={12} /> 2 配项目与类型 <ArrowRight size={12} /> 3 保存并同步</span>
+          <span className="onboarding-steps">1 选产品与项目 <ArrowRight size={12} /> 2 配类型角色 <ArrowRight size={12} /> 3 保存并同步</span>
         </div>
       ) : null}
 
@@ -657,7 +702,7 @@ export function SettingsPage({
                 <span className="settings-step">02</span>
                 <div>
                   <h2>研发项目与特性</h2>
-                  <p>选择承载特性的研发项目（如 RND 项目）。产品需求通过 PingCode 原生关联挂接到这里的特性，特性再向下连接交付故事。</p>
+                  <p>选择承载特性的研发项目（如 RND 项目）。产品需求通过 PingCode 原生关联挂接到这里的特性，特性再按所选交付关系来源连接交付故事。</p>
                 </div>
               </div>
               <div className="form-field">
@@ -689,7 +734,7 @@ export function SettingsPage({
                   <RoleTypeCard
                     role="feature"
                     title="特性类型"
-                    description="由研发项目承载；通过 PingCode 关联挂接产品需求，通过本地交付关联挂接用户故事。"
+                    description="由研发项目承载；通过 PingCode 关联挂接产品需求，按团队交付关系来源挂接用户故事。"
                     types={parentProject.types}
                     selectedIds={featureIds}
                     onToggle={(typeId) => {
@@ -794,7 +839,7 @@ export function SettingsPage({
                             <RoleTypeCard
                               role="story"
                               title="用户故事类型"
-                              description="通过本地交付关联挂接到研发项目特性的交付项。"
+                              description="按团队交付关系来源挂接到研发项目特性的交付项。"
                               types={project.types}
                               selectedIds={config.storyIds}
                               onToggle={(typeId) => toggleChildType(project.id, "storyIds", typeId)}
@@ -816,49 +861,137 @@ export function SettingsPage({
               )}
             </section>
 
-            <section className="settings-card" data-testid="planning-standards-card">
+            <section
+              className="settings-card"
+              id="delivery-relations"
+              data-testid="delivery-mode-card"
+            >
               <div className="settings-card-head">
                 <span className="settings-step">04</span>
+                <div>
+                  <h2>交付关系来源</h2>
+                  <p>
+                    决定研发项目的特性如何连接交付项目的用户故事。该选择按团队保存，切换后保存并同步即可生效。
+                  </p>
+                </div>
+              </div>
+              <div
+                className="delivery-mode-grid"
+                role="radiogroup"
+                aria-label="特性到交付用户故事的关系来源"
+              >
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={deliveryMode === "relation"}
+                  className={cn(
+                    "delivery-mode-option",
+                    deliveryMode === "relation" && "is-selected",
+                  )}
+                  onClick={() => {
+                    setDeliveryMode("relation");
+                    setFormError(null);
+                  }}
+                  data-testid="delivery-mode-relation"
+                >
+                  <span className="delivery-mode-radio" aria-hidden="true">
+                    {deliveryMode === "relation" ? <Check size={12} /> : null}
+                  </span>
+                  <span className="delivery-mode-copy">
+                    <strong>
+                      RND 特性关联
+                      <span className="delivery-mode-tag">默认</span>
+                    </strong>
+                    <small>
+                      读取特性在 PingCode 中建立的标准「关联」工作项，自动作为交付故事展开，无需逐条本地维护。
+                    </small>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={deliveryMode === "parent"}
+                  className={cn(
+                    "delivery-mode-option",
+                    deliveryMode === "parent" && "is-selected",
+                  )}
+                  onClick={() => {
+                    setDeliveryMode("parent");
+                    setFormError(null);
+                  }}
+                  data-testid="delivery-mode-parent"
+                >
+                  <span className="delivery-mode-radio" aria-hidden="true">
+                    {deliveryMode === "parent" ? <Check size={12} /> : null}
+                  </span>
+                  <span className="delivery-mode-copy">
+                    <strong>子工作项（父子关系）</strong>
+                    <small>
+                      把交付项目的用户故事配置为研发项目特性的子工作项，读取 PingCode 的父子关系。
+                    </small>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={deliveryMode === "local"}
+                  className={cn(
+                    "delivery-mode-option",
+                    deliveryMode === "local" && "is-selected",
+                  )}
+                  onClick={() => {
+                    setDeliveryMode("local");
+                    setFormError(null);
+                  }}
+                  data-testid="delivery-mode-local"
+                >
+                  <span className="delivery-mode-radio" aria-hidden="true">
+                    {deliveryMode === "local" ? <Check size={12} /> : null}
+                  </span>
+                  <span className="delivery-mode-copy">
+                    <strong>本地手工关联（兼容）</strong>
+                    <small>
+                      使用当前团队手工维护的「特性 → 用户故事」关联，适合无法修改 PingCode 关系的团队或旧数据。
+                    </small>
+                  </span>
+                </button>
+              </div>
+              {deliveryMode === "local" ? (
+                <div className="delivery-mode-note">
+                  <span>本地手工关联不会写入 PingCode，只影响当前团队。</span>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-small"
+                    onClick={() => navigate("/links")}
+                    data-testid="manage-local-links-button"
+                  >
+                    管理本地交付关联
+                  </button>
+                </div>
+              ) : (
+                <div className="delivery-mode-note">
+                  <span>
+                    {deliveryMode === "relation"
+                      ? "只读取 PingCode 关系类型为「关联」的工作项；工作项下方的故事 → 任务仍按父子关系展开。"
+                      : "父子关系来自 PingCode 的父工作项字段；工作项下方的故事 → 任务仍按父子关系展开。"}
+                  </span>
+                </div>
+              )}
+            </section>
+
+            <section className="settings-card" data-testid="planning-standards-card">
+              <div className="settings-card-head">
+                <span className="settings-step">05</span>
                 <div>
                   <h2>规划检查标准</h2>
                   <p>本地判断标准，只影响 Traceboard 的检查和提醒，不会写回 PingCode。</p>
                 </div>
               </div>
+              <p className="field-help auto-capacity-note" data-testid="auto-capacity-note">
+                工作日与工时由交付项目迭代的开始/结束日期自动计算：周一至周五计工作日，每个工作日按 8
+                小时计；暂不扣除法定节假日和请假。无需手工填写每日工时或每周工作天数。
+              </p>
               <div className="planning-standards-grid">
-                <label className="standard-field" htmlFor="capacity-hours-per-day">
-                  <span>每日可用工时</span>
-                  <div className="standard-input-wrap">
-                    <input
-                      id="capacity-hours-per-day"
-                      data-testid="capacity-hours-input"
-                      type="number"
-                      min={1}
-                      max={24}
-                      step={0.5}
-                      value={capacityHoursPerDay}
-                      onChange={(event) => setCapacityHoursPerDay(event.target.value)}
-                    />
-                    <small>小时 / 天</small>
-                  </div>
-                  <p>用于把叶子任务预估汇总为成员负荷。</p>
-                </label>
-                <label className="standard-field" htmlFor="capacity-workdays-per-week">
-                  <span>每周工作天数</span>
-                  <div className="standard-input-wrap">
-                    <input
-                      id="capacity-workdays-per-week"
-                      data-testid="capacity-workdays-input"
-                      type="number"
-                      min={1}
-                      max={7}
-                      step={1}
-                      value={capacityWorkdaysPerWeek}
-                      onChange={(event) => setCapacityWorkdaysPerWeek(event.target.value)}
-                    />
-                    <small>天 / 周</small>
-                  </div>
-                  <p>按周一至周 N 计（5 = 周一至周五；6 = 含周六）；暂不含节假日和请假。</p>
-                </label>
                 <label className="standard-field" htmlFor="capacity-near-percent">
                   <span>接近满载提醒阈值</span>
                   <div className="standard-input-wrap">
@@ -953,6 +1086,85 @@ export function SettingsPage({
                 </span>
                 <strong>{formatEpoch(catalog?.fetched_at ?? workspace.catalog_synced_at)}</strong>
               </div>
+              {!session.demo && session.can_manage ? (
+                <div className="team-credential">
+                  <button
+                    type="button"
+                    className="team-credential-toggle"
+                    aria-expanded={credentialOpen}
+                    onClick={() => {
+                      setCredentialOpen((current) => !current);
+                      setCredentialError(null);
+                      setCredentialSuccess(null);
+                    }}
+                    data-testid="team-credential-toggle"
+                  >
+                    <KeyRound size={14} aria-hidden="true" />
+                    <span>{credentialOpen ? "收起令牌更新" : "更新本团队令牌"}</span>
+                    <ChevronDown
+                      size={14}
+                      aria-hidden="true"
+                      className={cn("team-credential-chevron", credentialOpen && "is-open")}
+                    />
+                  </button>
+                  {credentialOpen ? (
+                    <div className="team-credential-form" data-testid="team-credential-form">
+                      <label htmlFor="team-credential-token">新的个人访问令牌</label>
+                      <input
+                        id="team-credential-token"
+                        data-testid="team-credential-input"
+                        type="password"
+                        autoComplete="new-password"
+                        spellCheck={false}
+                        value={credentialToken}
+                        onChange={(event) => {
+                          setCredentialToken(event.target.value);
+                          setCredentialError(null);
+                          setCredentialSuccess(null);
+                        }}
+                        placeholder="仅用于当前团队，保存后不回显"
+                        disabled={credentialSaving}
+                      />
+                      <p>
+                        只替换当前团队的数据读取令牌，并立即验证目录读取权限；个人身份由当前 Scrum Master
+                        会话确认，只需项目、产品等读取权限，不会改变其他团队。
+                      </p>
+                      {credentialError ? (
+                        <span
+                          className="team-credential-feedback is-error"
+                          role="alert"
+                          data-testid="team-credential-error"
+                        >
+                          {credentialError}
+                        </span>
+                      ) : null}
+                      {credentialSuccess ? (
+                        <span
+                          className="team-credential-feedback is-success"
+                          role="status"
+                          data-testid="team-credential-success"
+                        >
+                          {credentialSuccess}
+                        </span>
+                      ) : null}
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-block btn-small"
+                        onClick={() => void updateTeamCredential()}
+                        disabled={credentialSaving || busy || credentialToken.trim().length < 8}
+                        data-testid="team-credential-submit"
+                      >
+                        {credentialSaving ? (
+                          <Loader2 size={14} className="spin" aria-hidden="true" />
+                        ) : (
+                          <ShieldCheck size={14} aria-hidden="true" />
+                        )}
+                        {credentialSaving ? "验证团队令牌中…" : "验证并更新令牌"}
+                      </button>
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
               {session.demo ? (
                 <p className="aside-note">演示工作区每次进入都会重置示例数据，方便反复体验。</p>
               ) : null}
@@ -999,7 +1211,7 @@ export function SettingsPage({
                 </li>
                 <li>
                   <ShieldCheck size={15} aria-hidden="true" />
-                  产品需求 ↔ 特性来自 PingCode 原生关联；特性 → 用户故事由本工具维护交付关联。
+                  产品需求 ↔ 特性来自 PingCode 原生关联；特性 → 用户故事按团队数据源选择的交付关系来源读取。
                 </li>
                 <li>
                   <UserRound size={15} aria-hidden="true" />
@@ -1031,7 +1243,7 @@ export function SettingsPage({
                     {selectedChildProjects.length} 个交付项目
                   </strong>
                   <small>
-                    保存后将按当前配置同步产品需求、来源工单及所选项目的工作项；本地交付关联不会受影响。
+                    保存后将按当前配置同步产品需求、来源工单及所选项目的工作项；切换交付关系来源不会删除已有本地关联。
                   </small>
                 </div>
               </div>
@@ -1041,7 +1253,7 @@ export function SettingsPage({
             <button
               type="button"
               className="btn btn-secondary"
-              onClick={() => navigate("/board")}
+              onClick={() => navigate("/team")}
               disabled={busy}
             >
               取消
@@ -1067,34 +1279,71 @@ function SettingsHead({
   refreshing,
   onRefresh,
   disabled,
+  teamName,
+  teamBaseUrl,
+  onSwitchTeam,
 }: {
   refreshing: boolean;
   onRefresh: () => void;
   disabled: boolean;
+  teamName?: string;
+  teamBaseUrl?: string;
+  onSwitchTeam: () => void;
 }) {
   return (
-    <div className="page-head plan-head">
-      <div>
-        <div className="plan-crumbs">
-          <span>数据源</span>
-          <span>/</span>
-          <strong>连接与映射</strong>
+    <>
+      <div className="page-head plan-head">
+        <div>
+          <div className="plan-crumbs">
+            <span>数据源</span>
+            <span>/</span>
+            <strong>连接与映射</strong>
+          </div>
+          <h1>数据源与设置</h1>
+          <p>连接产品管理中的产品，指定承载特性的研发项目与交付故事、任务的项目。</p>
         </div>
-        <h1>数据源与设置</h1>
-        <p>连接产品管理中的产品，指定承载特性的研发项目与交付故事、任务的项目。</p>
+        <div className="page-actions">
+          <button
+            type="button"
+            className="btn btn-quiet"
+            onClick={onRefresh}
+            disabled={disabled}
+            data-testid="refresh-catalog-button"
+          >
+            <RefreshCw size={16} className={refreshing ? "spin" : undefined} aria-hidden="true" />
+            {refreshing ? "刷新中…" : "刷新目录"}
+          </button>
+        </div>
       </div>
-      <div className="page-actions">
-        <button
-          type="button"
-          className="btn btn-quiet"
-          onClick={onRefresh}
-          disabled={disabled}
-          data-testid="refresh-catalog-button"
-        >
-          <RefreshCw size={16} className={refreshing ? "spin" : undefined} aria-hidden="true" />
-          {refreshing ? "刷新中…" : "刷新目录"}
-        </button>
-      </div>
-    </div>
+      {teamName ? (
+        <div className="team-settings-context" data-testid="settings-team-context">
+          <span className="team-settings-context-icon">
+            <Workflow size={18} aria-hidden="true" />
+          </span>
+          <div className="team-settings-context-copy">
+            <span className="eyebrow">CURRENT TEAM · 当前团队配置</span>
+            <strong data-testid="settings-team-name">正在配置团队：{teamName}</strong>
+            <p>
+              这里的令牌、产品、研发/交付项目、工作项类型、规划标准和交付关系来源只属于这个团队，
+              不会与其他团队共用。
+            </p>
+            {teamBaseUrl ? (
+              <small>
+                <Server size={12} aria-hidden="true" />
+                PingCode API 根地址：{teamBaseUrl}
+              </small>
+            ) : null}
+          </div>
+          <button
+            type="button"
+            className="btn btn-quiet btn-small"
+            onClick={onSwitchTeam}
+            data-testid="settings-switch-team"
+          >
+            切换团队
+          </button>
+        </div>
+      ) : null}
+    </>
   );
 }
