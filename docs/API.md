@@ -643,3 +643,22 @@ Authorization: Bearer {access_token}
 - 项目或工作项在 PingCode 中修改后，在 Traceboard 点击“刷新数据”/“立即同步”后生效。任一用户触发的刷新任务完成后，所有打开的前端会收到状态轮询检测到的完成事件并自动重新读取当前页数据。
 - 产品管理中的工单、产品需求及其原生关联在“立即同步/刷新数据”时读取；产品目录在刷新目录时读取。产品需求转特性、工单转需求的关联变更同样需要重新同步后生效。
 - 角色映射、项目目录和失效关联的手工维护边界见 [RULES.md](RULES.md) 与 [ARCHITECTURE.md](ARCHITECTURE.md)。
+
+### 1.6.2 2027-01-02 夜间迭代新增接口与字段
+
+| 接口 | 说明 |
+| --- | --- |
+| `GET /api/board` | 响应增加 `quarter_load`（季度成员工时汇总）与 `team_periods: {quarter, sprint, locked}`；`sprint_load` 每人增加 `leave_hours`、`base_capacity_hours`，`capacity_hours` 为扣除请假后的个人容量 |
+| `PUT /api/sprint/leaves` | body `{period_id, person_id, person_name, hours}`；仅团队创建者；存 `member_leaves` |
+| `PUT /api/team/periods` | body `{kind: "quarter"\|"sprint", period_id: string \| null}`；仅团队创建者，设/清团队当前周期；非创建者的 `/api/board` 请求强制使用该周期 |
+| `GET /api/teams/{team_id}/logo` | 返回团队 Logo 图片（`image/png` 等），未设置 404 |
+| `PUT /api/teams/{team_id}/logo` | body `{logo: dataURL \| null}`；仅团队创建者；PNG/JPEG/WebP/SVG，≤512KB |
+| `GET /api/whiteboards` | 白板列表：`{current_quarter, team_boards[], my_boards[], shared_boards[]}` |
+| `POST /api/whiteboards` | 登录用户创建个人白板 `{title}` → `{board}` |
+| `GET/PUT /api/whiteboards/{doc_id}` | 读取/保存指定白板（版本 CAS `base_version`）；`PUT` 对团队白板与共享个人白板开放，私有个人白板仅创建者 |
+| `PATCH /api/whiteboards/{doc_id}` | body `{title?, shared?}`；仅个人白板创建者 |
+| `DELETE /api/whiteboards/{doc_id}` | 仅个人白板创建者 |
+| `WS /api/ws/whiteboard` | 实时协作：`?kind=team&quarter=YYYY-Qx&client=<id>[&team=<team_id>]` 或 `?kind=personal&doc_id=<id>&client=<id>`；消息类型 `presence` / `elements` / `saved` |
+
+- `/api/teams` 响应每项增加 `can_manage`、`has_logo`、`logo_updated_at`；`create_team` 记录 `created_by_*` 归属。
+- `/api/whiteboard` 旧接口语义保持：`GET` 返回团队当前季度白板（可用 `?quarter=` 指定）、`PUT` body 增加可选 `quarter`。

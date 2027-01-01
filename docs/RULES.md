@@ -270,3 +270,16 @@ Traceboard 不复刻一套工作项模型，而是读取 PingCode 的产品管�
 - **保存与并发**：每个工作区一张共享白板，保存 Excalidraw 场景 JSON 到本地 SQLite `whiteboards` 表；编辑后约 1.1 秒自动保存，也可手动「立即保存」；`base_version` 乐观锁，保存前其他用户已写入则本页进入冲突态并暂停自动保存；必须显式选择「加载最新版本（放弃本地更改）」或「用我的内容覆盖最新版本」，不静默覆盖。冲突加载会丢弃本地未保存更改；未保存离开时浏览器弹出 beforeunload 提醒。
 - **P0 边界**：共享保存，**不是实时协作**；没有房间、WebSocket/Socket.IO、多人光标、在线成员、操作广播或自动合并；别人的新保存要手动「重新加载」/刷新页面才看到。每工作区仅一张白板；没有多白板列表、权限隔离、历史版本浏览或 PingCode 写回。
 - **资源与安全**：Excalidraw 0.18.1（MIT）前端依赖，路由懒加载；字体等 234 个静态文件自托管在 `/excalidraw-assets/fonts`；`/excalidraw-asset-path.js` 在 head 先于主模块执行，绕开 CSP 内联限制并把 Excalidraw 的 esm.sh 字体回退改写为本地 URL（页面零外部请求）；场景只存本服务 SQLite，沿用当前个人 PAT 会话；上限 15000 元素 / 约 16MB scene。
+
+## 10. 2027-01-02 夜间迭代变更（实现口径）
+
+- **成员工时汇总（`quarter_load` / `sprint_load`）**：只按负责人汇总**叶子任务**（`role=task`）的已登记预估；缺预估单独计数。`sprint_load` 仅统计 Sprint 承诺项，`quarter_load` 仅统计季度内 `in_cycle=true` 的节点。每名成员：`task_hours`、`leave_hours`、`base_capacity_hours`（工作日×8h）、`capacity_hours`（= base − 个人请假，下限 0）、`ratio_percent`、`status`（`over`/`near`/`ok`/`no_tasks`）；阈值沿用 `capacity_near_percent` / `capacity_over_percent`；未分配单独成组、不可设请假。
+- **Sprint 请假工时**：`member_leaves(workspace_key, period_id, person_id, hours)`，`PUT /api/sprint/leaves` 仅团队创建者可用，`hours` 0–2000；季度请假 = 与该季度有交集的 Sprint 窗口的请假累计。
+- **团队归属与权限**：`teams.created_by_id/name` 不可变（迁移前回填自 `configured_by_id`）；团队级写操作（配置、令牌、同步/刷新、白板旧接口、本地关联、改删团队、请假）校验 `TEAM_OWNER_REQUIRED`；新建团队 / 团队列表 / 切换对任意登录 SM 开放；`session.can_manage` 与 `/api/teams` 每项 `can_manage` 按当前工作区/团队创建者计算。
+- **团队当前周期**：`team_periods(workspace_key, quarter_period, sprint_period)`，`PUT /api/team/periods` 仅创建者可设/清；`GET /api/board` 对非创建者强制使用设定的季度（季度视图）或迭代（Sprint 视图），忽略请求中的 `period`；未设置时按自动规则；响应的 `team_periods` 字段给出 `{quarter, sprint, locked}`。
+- **团队 Logo**：`teams.logo_mime/logo_blob/logo_updated_at`；`GET /api/teams/{id}/logo` 返回图片、`PUT /api/teams/{id}/logo` 仅创建者可上传（PNG/JPEG/WebP/SVG，≤512KB，校验魔数）或清除；`team_public` 增加 `has_logo`、`logo_updated_at`。
+- **白板多板模型**：`whiteboard_docs(id, workspace_key, kind[team|personal], quarter, owner_id, owner_name, shared, title, scene_json, version, ...)`。团队白板按季度隔离（`team:<quarter>` 语义）；个人白板默认私有、可 `shared=1` 共享给团队成员；匿名团队视图只能访问团队白板。旧 `whiteboards` 行迁移为 `quarter=''` 的 team 文档，首次按季度访问时自动归入该季度。默认打开团队当前季度（`team_periods.quarter` 或自动规则）。
+- **白板权限**：`PUT /api/whiteboard`（团队季度白板）对所有团队成员（含匿名团队视图）开放，创建/更新走 `base_version` CAS；`PUT /api/whiteboards/{id}` 对团队白板与共享个人白板开放、私有个人白板仅创建者；`PATCH`/`DELETE /api/whiteboards/{id}` 仅个人白板创建者。Cookie 会话仍需 CSRF，匿名团队视图免 CSRF（以 `X-Team-Key` 或 `?team=` 解析团队）。
+- **白板实时协作**：`WS /api/ws/whiteboard?kind=team&quarter=...&client=...`（或 `kind=personal&doc_id=...`；匿名附 `team=<team_id>`）。房间键 `team:<workspace>:<quarter>` / `doc:<id>`；消息：`presence{clients:[{id,name,color}]}`、`elements{elements,from}`（转发给同房间其他人，不回发发送者）、`saved{version,title,updated_at,updated_by_name}`（任一保存成功后广播，客户端同步版本）。前端本地变更 180ms 节流广播；收到远端元素时通过 `updateScene` 应用并跳过本地自动保存；`saved` 之外的持久化仍走 REST，`409 WHITEBOARD_VERSION_CONFLICT` 保留为断线兜底。
+- **卡片点击与版式**：整卡单击只选中；只有当点击位置落在带 `customData.traceboardLink.url` 的元素（卡片底部「在 PingCode 打开 ↗」胶囊）内才打开链接；同一工作项可重复添加（每张为独立元素组）。卡片元素：编号徽章、角色名、标题、分隔线、负责人头像块、排期行、圆点指标/子项行、Link 胶囊；保留「负责人：」「特性 N 项 · 特性预估合计」「工时：故事 … · 子任务合计」文案。
+- **白板导出**：前端 `exportToBlob` 导出整张 PNG；`serializeAsJSON` 导出 `.excalidraw` 文件；不改动服务端数据。
