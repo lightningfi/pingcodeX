@@ -23,7 +23,7 @@
 | CSV 导出（演示） | 浏览器下载按钮 + 文件字节检查 | **通过**；UTF-8 BOM、列头含“来源工单”、样例行含来源工单/问题明细 |
 | CSV 导出（真实） | 浏览器下载并保存 `qa/real-board-q1.csv` | **通过**；含真实工单 `ACME-T1`、RND/DLV 编号、团队负责人与关联方式 |
 | 离线 Python 安装 | 最终发布 zip 解压至 `qa/.release-check`（784 个文件）→ `scripts/setup-offline.ps1` 全新 venv 离线安装 | **通过**；22 个运行时包从 `vendor/wheels-win` 安装，`pip check` 无损坏依赖 |
-| 离线 npm 安装 | `npm ci --offline --cache ../vendor/npm-cache` | 依赖未变；上一轮已验证通过 |
+| 离线 npm 安装 | `npm ci --offline --cache ../vendor/npm-cache` | **缓存已过期**：引入 `@excalidraw/excalidraw` 后缓存缺少 `zustand` 等新包（`ENOTCACHED`）；改用联网 `npm ci` 重新安装。`vendor/npm-cache` 不入库，需在联网构建机重建 `vendor/npm-cache.tar.gz` 并刷新校验和 |
 | 离线发布 zip | 最终 `traceboard-1.0.0-offline.zip` 解压 → 新 venv `setup-offline.ps1` → `run.ps1 -Port 8795` → Edge 演示登录 | **通过**；看板 6 组 / 47 树行 / 检查 8/4/2/6/6 / 6 张来源工单 / 产品需求抽屉；团队计划默认团队视图显示门槛卡（`teamViewGate=true`）；切个人视图成员泳道存在（`personalTimeline=true`）；Sprint 成员负荷 `80h / 人`；零 console 错误、零外部请求；见第 10.4 节 |
 
 机器可读报告：[qa/e2e-report.json](../qa/e2e-report.json)；真实看板导出：[qa/real-board-q1.csv](../qa/real-board-q1.csv)；演示导出样例：[qa/traceboard-export-sample.csv](../qa/traceboard-export-sample.csv)。
@@ -54,7 +54,7 @@
 8. **交付关联**：12 条已建立、1 条智能候选（NOVA-203 → ATLAS-312）；采用/移除；手动搜索选择新建 NOVA-207 → ORBIT-306 再移除。
 9. **设置页与重新同步**：产品 `Nova 客户服务云`、研发项目 `Nova 产品研发`、2 个交付项目回填正确；保存并同步后看板 6 组。
 10. **退出登录**：顶部退出按钮清除服务端会话并回登录页（无 topbar）。
-11. **真实 PAT 登录（模拟上游）**：首次进入设置页，自动选中产品与研发项目；勾选 2 个交付项目；保存→首次同步（实际分页 + 产品/需求/原生关系 + 工作项）→看板 17 组（无本地关联时 4 条时间问题、22 条追溯提醒）；截图 `11-real-onboarding-settings.png`、`14-real-pat-board.png`。
+11. **真实 PAT 登录（模拟上游）**：首次进入设置页，自动选中产品与研发项目；勾选 2 个交付项目；保存→首次同步（实际分页 + 产品/需求/原生关系 + 工作项）→看板 17 组（无本地关联时 4 条时间问题、22 条追溯提醒）。
 12. **真实工作区关联**：空状态；0 条关联、1 条候选；采用后 1 条；移除后恢复空状态与候选。
 13. **真实工作区退出登录**：回登录页。
 14. **移动端 390px**：登录页 + 看板无横向页面溢出；顶部导航换行；打开“校验口径”抽屉；进入交付关联页无横向溢出；截图 `06-mobile-board.png`、`08-mobile-login.png`、`09-mobile-rules.png`。
@@ -94,26 +94,14 @@
   - 提醒：`DLV-5 客服工作台无障碍适配` 未拆解任务（`STORY_NO_TASK`）；`RND-12` 未关联产品需求（`FEATURE_NO_REQUIREMENT`）；`DLV-25` 未关联特性（`STORY_UNLINKED`）。
 - 接口交叉核对：`summary.total_items=91`、`by_role={requirement:6, feature:12, story:25, task:48}`、`issue_counts={schedule:1, assignee:1, estimate:1, traceability:3, error:3, warning:3}`、`assignee.missing=1`、`estimate.missing=1`、`traceability.score=98`；`requirements[0].source_kind=ship_idea`、`tickets[0].key=ACME-T1`、`children[0].link_kind=idea`。
 - 真实浏览器检查通过，零外部请求、零 console 错误；真实导出 `qa/real-board-q1.csv` 含来源工单、RND/DLV 编号、团队成员与关联方式。
-- **红色问题行与问题负责人快筛（真实数据）**：Q1 有 3 个错误行（`DLV-4`、`DLV-34`、`DLV-50`）与 1 个仅提醒行（`DLV-5`）；`RND-12` 与 `DLV-25` 的根分组标题为暖红。问题负责人条显示 苏晴 2、唐可 2、周予安 1、未分配 1；点击苏晴后只剩 `ACME-1` 的 2 个问题项所在路径（命中 2 项、3 个树行），2 个错误行均为整行红色底，截图 `27-real-owner-filter.png`；点击“只看问题项”可单独关闭问题项限制；点击 `DLV-50` 行内“未分配”同样可一键筛选（1 个分组、3 个树行、不打开详情）。
-- **团队计划预览（任务1，真实数据）**：`/team?view=quarter&period=2027-Q1` 显示 84 个按日期相交的工作项条、6 条成员泳道（周予安 8、陈墨 25、苏晴 40、唐可 3、何川 7、未分配 1），3 个错误行、3 个提醒行，14 个周列；成员条数/问题数正确（苏晴 40 项 / 2 问题）。点击苏晴泳道名后只剩 1 条泳道、40 项、URL `?person=...`；清除后切 Sprint（现有 2027-01-04～15 迭代）显示 25 个承诺项（22 条时间轴条 + 3 项“日期不在窗口内”）、3 条成员泳道、14 个日列。截图 `28-real-team-plan.png`、`29-real-team-personal.png`、`30-real-team-sprint.png`。
+- **红色问题行与问题负责人快筛（真实数据）**：Q1 有 3 个错误行（`DLV-4`、`DLV-34`、`DLV-50`）与 1 个仅提醒行（`DLV-5`）；`RND-12` 与 `DLV-25` 的根分组标题为暖红。问题负责人条显示 苏晴 2、唐可 2、周予安 1、未分配 1；点击苏晴后只剩 `ACME-1` 的 2 个问题项所在路径（命中 2 项、3 个树行），2 个错误行均为整行红色底；点击“只看问题项”可单独关闭问题项限制；点击 `DLV-50` 行内“未分配”同样可一键筛选（1 个分组、3 个树行、不打开详情）。
+- **团队计划预览（任务1，真实数据）**：`/team?view=quarter&period=2027-Q1` 显示 84 个按日期相交的工作项条、6 条成员泳道（周予安 8、陈墨 25、苏晴 40、唐可 3、何川 7、未分配 1），3 个错误行、3 个提醒行，14 个周列；成员条数/问题数正确（苏晴 40 项 / 2 问题）。点击苏晴泳道名后只剩 1 条泳道、40 项、URL `?person=...`；清除后切 Sprint（现有 2027-01-04～15 迭代）显示 25 个承诺项（22 条时间轴条 + 3 项“日期不在窗口内”）、3 条成员泳道、14 个日列。
 
 > 本轮复验说明：用户随后在浏览器中退出了真实 PAT 会话并进入演示工作区，因此真实 PAT 登录后的最后一轮 UI 复验（红行/负责人快筛、问题行着色与团队计划 Plan/Sprint/个人聚焦）改用 `qa/real_cache_ui_check.py`：复制真实缓存 SQLite 到沙箱，插入仅用于本地只读 GET 的临时 QA 会话，启动临时后端（不访问 PingCode、不写实时数据库），然后运行同一个 `real_ui_check.mjs`。真实的 PAT 登录、同步、24 条本地关联写入与首轮真实 UI 检查已在前一步实际完成。
 
-### 3.3 截图索引（真实环境）
+### 3.3 真实环境截图（已移除）
 
-| 文件 | 内容 |
-| --- | --- |
-| `20-real-board-q4.png` | 真实数据默认 2026 Q4：3 个进行中需求分支 |
-| `21-real-board-q1.png` | 真实数据 2027 Q1：6 个需求 + 2 个待补链分支（首页） |
-| `22-real-idea-inspector.png` | 真实产品需求详情：来源工单 `ACME-T1/T2`、团队负责人、产品需求不适用预估 |
-| `23-real-task-checks.png` | 真实任务详情：未填写负责人、`ASSIGNEE_MISSING` |
-| `24-real-board-sprint.png` | 真实 Sprint 2027-01-04 ~ 01-15 视图 |
-| `25-real-links.png` | 真实环境 24 条本地交付关联 |
-| `26-real-settings.png` | 真实环境设置页：产品 / Acme 研发平台 / Acme 交付平台 与类型映射 |
-| `27-real-owner-filter.png` | 真实数据问题行整行红色 + 按问题负责人“苏晴”快筛（仅问题项） |
-| `28-real-team-plan.png` | 团队计划预览（真实数据 2027 Q1）：6 条成员泳道 + 周时间轴 + 问题条着色 |
-| `29-real-team-personal.png` | 团队计划个人聚焦：苏晴 1 条泳道、40 项、URL `?person=` |
-| `30-real-team-sprint.png` | 团队计划 Sprint：2027-01 迭代、3 条成员泳道、25 个承诺项 |
+真实环境验收（20–32 号截图）原先包含租户内的项目名、工作项标题与登录账号，现已从仓库移除，不再随仓库分发；相关数值断言与核对结果保留在本文档中，可用 `.venv\Scripts\python.exe -X utf8 qa\real_cache_ui_check.py` 在本地重跑并重新生成截图。
 
 ## 4. 清理说明：第一轮 scratch 项目
 
@@ -140,15 +128,12 @@
 | `08-mobile-login.png` | 390px 移动端登录页 |
 | `09-mobile-rules.png` | 390px 移动端校验口径抽屉 |
 | `10-schedule-filter.png` | 点击“时间冲突”检查筛选后的结果 |
-| `11-real-onboarding-settings.png` | 模拟真实 PAT 首次配置向导（自动选产品/研发项目） |
-| `12-real-links-empty.png` | 真实工作区尚无本地关联时的空状态 |
 | `13-settings-saved-board.png` | 设置保存并同步后的看板 |
-| `14-real-pat-board.png` | 首次同步后、尚无交付关联的看板（17 组，展示追溯缺口） |
-| `15-team-plan.png` | 团队计划预览（demo）：Plan 成员泳道 × 周时间轴 |
+| `15-team-plan.png` | 团队计划预览（demo）：Plan 团队视图与展示门槛 |
 | `16-team-plan-sprint.png` | 团队计划预览（demo）：Sprint 成员泳道 × 日时间轴 |
-| `17-team-plan-personal.png` | 团队计划预览（demo）：聚焦苏晴，URL 带 person |
+| `17-team-plan-personal.png` | 团队计划预览（demo）：个人视图，聚焦苏晴，URL 带 person |
 
-> 00–14 由 `tests/run_e2e.mjs` 产生，数据为虚构演示/模拟上游；20–26 由 `qa/real_ui_check.mjs` 产生，数据为真实 PingCode 测试产品/项目/成员。
+> 00–10、13、15–17 由 `tests/run_e2e.mjs` 产生，数据为虚构演示/模拟上游；33–36 为多人刷新队列与规划白板的演示工作区验收截图。
 
 ## 6. 人工视觉复核
 
@@ -254,7 +239,7 @@ backend\.venv\Scripts\python.exe -X utf8 qa\configure_real_workspace.py
   - 2027 Q1：8 组 / 83 个树行（91 唯一节点）/ 11 张来源工单；检查 `1 / 1 / 1 / 13 / 3`；错误 8、提醒 11（含拆分超估 5、拆分不足 8）；问题负责人条：陈墨 5、苏晴 5、周予安 4、唐可 2、何川 1、未分配 1；点击苏晴后命中 5 项（2 错误 + 3 提醒）；
   - 真实 Sprint：3 组 / 30 个树行（25 承诺项 + 8 追溯上下文）/ 25 个承诺项；检查 `时间冲突 12 / 负责人缺失 0 / 预估缺失 0 / 追溯缺口 0`，错误 3（DLV-26、DLV-46、DLV-58 完全在窗口外）与提醒 9（任务完成晚于 Sprint 结束）；成员负荷 `苏晴 78h/80h · 97.5% 接近满载`、`陈墨 54h/80h · 67.5% 正常`、`周予安 8h/80h · 10% 正常`；3 张负荷卡片；
   - 团队计划真实 Q1：84 项、6 泳道、错误行 8、提醒行 10；苏晴泳道 40 项 / 5 问题；个人聚焦 40 项；Sprint 25 项 / 22 条时间轴条 / 3 个窗口外标记 / 3 条泳道；无外部请求、无 console 错误。
-  - 截图 20–30 已由本次真实缓存检查重新生成；其中 `21-real-board-q1.png`（季度整体交付）、`24-real-board-sprint.png`（Sprint 负荷与任务窗口）、`27-real-owner-filter.png`（苏晴 5 项问题筛选）为本轮关键证据。
+  - 真实环境截图（20–32 号）因含租户标识已从仓库移除；以上断言不受影响。
 
 ### 9.5 本轮未做 / 边界
 
@@ -293,7 +278,7 @@ backend\.venv\Scripts\python.exe -X utf8 qa\configure_real_workspace.py
   - 4 张紧凑门槛行：`ACME-1` 4 个错误摘要（拆分超估 ×2、未登记预估工时、子项晚于父项完成）+ 子项 `DLV-26` 季度外 + 另有 3 个提醒；`ACME-3` 1 个错误（未填写负责人）+ 1 个提醒；`ACME-4` 1 个拆分超估错误；`ACME-6` 2 个拆分超估错误；
   - 只看苏晴 → 状态“仅看：苏晴”、出现 `.team-bars-hidden-note`、`.team-bar-task` 减少且全部 title 的负责人为苏晴、需求条仍 2 条；全部显示；屏蔽陈墨 → “已屏蔽：陈墨”并出现隐藏行提示；重置；任务条使用内联个人色，头像保持负责人 initials；
   - 门槛链接点击到 `/board?view=quarter&period=2027-Q1&focus=<ACME-1 id>`，分支 `branch-<i1.id>` 获得 `branch-focus-target`；浏览器返回后团队视图恢复 2 个需求组 / 30 条 bar；
-  - 切个人视图：84 项 / 6 泳道 / 错误行 8 / 提醒行 10 / 苏晴 40 项 5 问题；个人聚焦 40 项；Sprint 仍 25 项 / 22 条 / 3 个窗口外 / 3 泳道；无外部请求、无 console 错误。截图 `28-real-team-plan.png`（团队视图）、`31-real-team-gate.png`（门槛原因）、`32-real-team-trace-focus.png`（追溯定位）、`29-real-team-personal.png`（个人视图）、`30-real-team-sprint.png`（Sprint）。
+  - 切个人视图：84 项 / 6 泳道 / 错误行 8 / 提醒行 10 / 苏晴 40 项 5 问题；个人聚焦 40 项；Sprint 仍 25 项 / 22 条 / 3 个窗口外 / 3 泳道；无外部请求、无 console 错误。
 - `tests/run_e2e.mjs` 15/15 通过（20 张截图）：演示 Q4 团队视图无合格需求 → `team-gate-empty` 与 4 张门槛卡；切个人视图后原成员泳道断言（≥44 项/≥42 条/≥7 泳道）、苏晴 18 项（日期滚动口径）个人聚焦、Sprint 仍通过；`15-team-plan.png` 更新为团队视图门槛状态。
 - 后端 53 passed（新增刷新作业测试）；前端 `typecheck`、`build` 通过；无真实 PingCode 写入。
 

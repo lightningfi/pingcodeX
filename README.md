@@ -8,7 +8,7 @@ Traceboard 把 PingCode 产品管理中的原始工单、产品需求，与研�
 
 它不做另一套“个人工作台”，也不复述 PingCode 已有的工时统计和完成率；它只帮助团队回答两个问题：**季度规划时，任务项有没有问题、拆分是否满足整体交付？Sprint 规划时，承诺项的排期与成员负荷是否合理？**
 
-![Traceboard 团队计划（Jira Timeline 风格）](docs/screenshots/28-real-team-plan.png)
+![Traceboard 追溯检查（季度整体交付）](docs/screenshots/01-board-quarter.png)
 
 ## 为什么需要它
 
@@ -54,21 +54,21 @@ Traceboard 把 PingCode 产品管理中的原始工单、产品需求，与研�
 
 ### 界面预览
 
-| 追溯检查 · 季度整体交付（真实 RND / Acme 交付平台 数据） | 产品需求详情：来源工单与产品需求 |
+| 追溯检查 · 季度整体交付（演示数据） | 产品需求详情：来源工单与产品需求 |
 | --- | --- |
-| ![季度整体交付检查](docs/screenshots/21-real-board-q1.png) | ![产品需求详情](docs/screenshots/22-real-idea-inspector.png) |
+| ![季度整体交付检查](docs/screenshots/01-board-quarter.png) | ![产品需求详情](docs/screenshots/03-idea-inspector.png) |
 
-| Sprint 承诺排期与成员负荷（真实 2027-01 迭代） | 规划检查标准（数据源设置） |
+| Sprint 承诺排期与成员负荷（演示数据） | 规划检查标准（数据源设置） |
 | --- | --- |
-| ![Sprint 排期与成员负荷](docs/screenshots/24-real-board-sprint.png) | ![规划检查标准](docs/screenshots/26-real-settings.png) |
+| ![Sprint 排期与成员负荷](docs/screenshots/02-board-sprint.png) | ![规划检查标准](docs/screenshots/05-settings.png) |
 
-| 问题行整行红色 + 按问题负责人快筛 | 按检查类型筛选（红色错误 / 暖红提醒） |
+| 按检查类型筛选（时间冲突） | 本地交付关联（兼容） |
 | --- | --- |
-| ![问题负责人快筛](docs/screenshots/27-real-owner-filter.png) | ![时间冲突筛选](docs/screenshots/10-schedule-filter.png) |
+| ![时间冲突筛选](docs/screenshots/10-schedule-filter.png) | ![交付关联](docs/screenshots/04-links.png) |
 
-| 本地交付关联（兼容） | 数据源与映射 |
+| 交付关联智能候选 | 390px 移动端 |
 | --- | --- |
-| ![交付关联](docs/screenshots/04-links.png) | ![数据源与映射](docs/screenshots/26-real-settings.png) |
+| ![智能候选](docs/screenshots/07-links-suggestions.png) | ![移动端看板](docs/screenshots/06-mobile-board.png) |
 
 ### 团队计划 · Plan 团队视图（默认）+ 个人视图
 
@@ -86,17 +86,13 @@ Scrum Master 在 `/teams` 选择团队后进入该团队的 **「团队计划」
 - **Sprint**：成员泳道按天展示当前迭代承诺项；本轮仍保持原逻辑（依赖检查未实现）。
 - **只读**：不向 PingCode 写入、不创建测试数据；当前真实 PAT 会话已退出，真实数据以缓存副本只读复验并截图，重新用 PAT 登录后可在 `/team` 查看真实工作区。
 
-| 需求排期总览（真实 2027 Q1，默认） | 暂不展示原因与跳转入口 | 跳转定位到追溯检查分支 |
+| 团队视图（演示：展示门槛原因） | 个人视图（成员泳道） | Sprint（成员泳道） |
 | --- | --- | --- |
-| ![团队视图](docs/screenshots/28-real-team-plan.png) | ![展示门槛原因](docs/screenshots/31-real-team-gate.png) | ![追溯定位](docs/screenshots/32-real-team-trace-focus.png) |
-
-| 个人视图（成员泳道，聚焦苏晴） | Sprint（真实 2027-01 迭代） |
-| --- | --- |
-| ![个人视图](docs/screenshots/29-real-team-personal.png) | ![团队 Sprint](docs/screenshots/30-real-team-sprint.png) |
+| ![团队视图](docs/screenshots/15-team-plan.png) | ![个人视图](docs/screenshots/17-team-plan-personal.png) | ![团队 Sprint](docs/screenshots/16-team-plan-sprint.png) |
 
 ## 快速体验
 
-Windows 一键启动前置：Windows 10/11 x64。生产/离线部署**不需要 Node.js**，因为 `frontend/dist` 已构建好。
+Windows 一键启动前置：Windows 10/11 x64。发布包与离线 zip **不需要 Node.js**（内含预构建的 `frontend/dist`）；若直接从仓库克隆运行，需先在 `frontend/` 执行 `npm ci && npm run build` 生成 `frontend/dist`（构建产物不入库）。
 
 ### 方式 A：Windows 一键安装并启动（推荐）
 
@@ -254,8 +250,8 @@ FastAPI（Python 3.11）
 
 - Python 运行时锁：`backend/requirements.lock`（22 个包）；开发锁：`backend/requirements-dev.lock`（27 个包）。
 - 离线 wheelhouse：`vendor/wheels-win`（Windows amd64 / CPython 3.11）与 `vendor/wheels-linux`（manylinux x86_64 / CPython 3.11）。
-- 预置 npm 缓存：源码树中 `vendor/npm-cache`；发布 zip 中 `vendor/npm-cache.tar.gz`（避免 Windows 自带解压工具遇到长路径问题）。重装前端：`tar -xzf vendor/npm-cache.tar.gz -C vendor` 后 `cd frontend && npm ci --offline --cache ../vendor/npm-cache`。
-- 预构建前端：`frontend/dist`（生产无需 Node.js）。
+- 预置 npm 缓存：`vendor/npm-cache.tar.gz` 入库；解包到 `vendor/npm-cache`（不入库）。重装前端：`tar -xzf vendor/npm-cache.tar.gz -C vendor` 后 `cd frontend && npm ci --offline --cache ../vendor/npm-cache`（如缓存缺少新依赖，改用在线 `npm ci`）。
+- 预构建前端：`frontend/dist`（生产无需 Node.js；不入库，由 `npm run build` 生成，或使用离线发布包内的预构建产物）。
 - 交付目录上一级提供离线发布包 `traceboard-1.0.0-offline.zip`（及 `.sha256`），解压后可按 Windows 脚本离线安装/启动。
 
 ## 测试与验收
@@ -313,9 +309,7 @@ node tests/run_e2e.mjs
 
 真实环境浏览器只读验证覆盖 2026 Q4 / 2027 Q1 季度整体交付、Sprint 承诺排期与成员负荷、**团队计划 Plan 团队视图（2 个需求分组：2 条需求条 / 4 条特性条 / 8 条故事条 / 16 条任务条；每条带负责人头像，共 30 个；4 个提醒标记；4 条门槛原因；派生跨度、个人色、只看/屏蔽、悬停标题与点击详情、行末箭头内嵌详情、跳转定位）/ 个人视图成员泳道 / Sprint 成员泳道**、产品需求详情、任务问题详情、交付关联、设置页（规划标准）、CSV 导出、问题行红色渲染与问题负责人快筛，全部通过，零外部请求、零 console 错误。注：用户把当前登录会话切换为演示后，本轮真实复验使用真实缓存副本的临时只读 QA 会话完成（不调用上游、不改动实时数据）；此前真实 PAT 登录、同步和关联写入均已实际验证。
 
-![2027 Q1 真实数据季度整体交付检查](docs/screenshots/21-real-board-q1.png)
-
-验收脚本：`qa/seed_real_env.py`（构建真实数据）、`qa/configure_real_workspace.py`（配置并同步真实工作区）、`qa/run_real_ui_check.py`（真实 PAT 会话只读验证）、`qa/real_cache_ui_check.py`（真实缓存副本只读验证）与 `qa/real_ui_check.mjs`；证据见 [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md)、`qa/real-board-q1.csv`。团队计划已用真实缓存副本生成 `28-real-team-plan.png`（团队视图）、`29-real-team-personal.png`（个人视图）、`30-real-team-sprint.png`（Sprint）、`31-real-team-gate.png`（门槛原因）、`32-real-team-trace-focus.png`（追溯定位）五张截图。
+验收脚本：`qa/seed_real_env.py`（构建验收数据）、`qa/configure_real_workspace.py`（配置并同步验收工作区）、`qa/run_real_ui_check.py`（真实 PAT 会话只读验证）、`qa/real_cache_ui_check.py`（缓存副本只读验证）与 `qa/real_ui_check.mjs`；证据见 [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md)、`qa/real-board-q1.csv`。真实环境截图因包含租户标识与账号信息，不再随仓库分发。
 
 > 说明：第一轮创建后被替换的两个 scratch 项目无法通过 PingCode Open API 删除，已清空并改名为 **Traceboard 旧验收项目（可删除）**（`TBOLDPLAN`）与 **Traceboard 旧验收交付（可删除）**（`TBOLDDEL`），可在 PingCode 界面手动删除。当前工作区只选择 `RND` 与 `DLV`。
 
@@ -361,7 +355,7 @@ pingcodeX/
 ├─ frontend/
 │  ├─ src/                   React + TypeScript 源码（团队计划检查布局）
 │  ├─ public/                本地 favicon
-│  ├─ dist/                  已构建的前端（生产直接使用）
+│  ├─ dist/                  构建产物（不入库；npm run build 生成）
 │  ├─ package.json / package-lock.json
 │  └─ node_modules/          本机开发依赖
 ├─ vendor/                   离线 wheels、npm 缓存及其 tar.gz 归档

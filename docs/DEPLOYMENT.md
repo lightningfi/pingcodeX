@@ -6,11 +6,11 @@
 
 | 路径 | 内容 | 内网部署是否需要 |
 | --- | --- | --- |
-| `frontend/dist/` | 已构建的 Vite 静态产物（HTML/JS/CSS/favicon） | 是，后端直接托管 |
+| `frontend/dist/` | 已构建的 Vite 静态产物（HTML/JS/CSS/favicon） | 是，后端直接托管。**仓库不入库**：由 `cd frontend && npm ci && npm run build` 生成，或直接使用离线发布 zip 内的预构建产物 |
 | `backend/requirements.lock` | 22 个运行依赖精确版本 | 是 |
 | `vendor/wheels-linux/` | Linux x86_64 / CPython 3.11 全部运行时+测试 wheels | Linux 原生/Docker.offline 需要 |
 | `vendor/wheels-win/` | Windows amd64 / CPython 3.11 全部运行时+测试 wheels | Windows 原生需要 |
-| `vendor/npm-cache/`（源码树）/ `vendor/npm-cache.tar.gz`（发布 zip 内） | npm 离线缓存；发布 zip 使用 tar.gz 以避免 Windows 解压长路径问题 | 仅当需要重新构建前端 |
+| `vendor/npm-cache.tar.gz` | npm 离线缓存归档（仓库仅此一份入库；`vendor/npm-cache/` 为解包目录，不入库） | 仅当需要重新构建前端 |
 | `frontend/package-lock.json` | 119 条 npm 依赖解析结果 | 仅当重新构建前端 |
 | `tests/run_e2e.mjs` + `backend/tests/mock_pingcode.py` | 浏览器验收脚本与模拟 PingCode 服务 | 仅验收 |
 | `.env.example`, `Dockerfile*`, `docker-compose.yml`, `deploy/` | 部署模板 | 按部署方式选用 |
@@ -194,7 +194,7 @@ docker build -f Dockerfile.offline -t traceboard:1.0.0 .
 
 - 基础镜像 `python:3.11-slim-bookworm`（glibc ≥ 2.36，兼容 manylinux2014 wheels）；
 - 只从 `vendor/wheels-linux` 以 `--no-index` 安装；
-- 复制已构建的 `frontend/dist`，不需要 Node；
+- 复制已构建的 `frontend/dist`，不需要 Node（注意 `dist` 不入库：构建镜像前需先执行 `cd frontend && npm ci && npm run build`，或从离线发布 zip 中取 `frontend/dist`）；
 - 以非 root 用户 `appuser`（uid 10001）运行；数据卷 `/data`；
 - 构建阶段**不会**访问 PyPI/npm。
 

@@ -17,6 +17,13 @@ qa/e2e-failure.png
 .env
 *.log
 
+# generated static artifacts (not tracked; rebuild locally)
+# - frontend/dist: Vite build output (npm ci && npm run build in frontend/)
+# - vendor/npm-cache: unpacked npm cache; only vendor/npm-cache.tar.gz is tracked
+frontend/dist/
+vendor/npm-cache/
+pip-install-*/
+
 # local test / temp artifacts
 pytest-of-*/
 backend/tmp*/

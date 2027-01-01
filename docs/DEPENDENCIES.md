@@ -89,15 +89,15 @@
 | --- | --- | --- |
 | `vendor/wheels-win/` | 27 个 wheels：CPython 3.11 Windows amd64 的运行时 + 测试全部依赖 | 9.9 MB |
 | `vendor/wheels-linux/` | 27 个 wheels：CPython 3.11 manylinux2014 x86_64 的运行时 + 测试全部依赖 | 10.7 MB |
-| `vendor/npm-cache/` | npm 离线缓存（源码树中已解压；由 `npm ci --cache ../vendor/npm-cache` 填充） | 20.0 MB |
-| `vendor/npm-cache.tar.gz` | 同一 npm 缓存的压缩归档（发布 zip 内使用；避免 Windows 自带解压工具的长路径限制，先 `tar -xzf vendor/npm-cache.tar.gz -C vendor`） | 17.8 MB |
-| `frontend/dist/` | 已构建静态资源（`index.html`、哈希化 CSS/JS/favicon） | < 0.5 MB |
+| `vendor/npm-cache/` | npm 离线缓存（解包目录，**不入库**；由 `tar -xzf vendor/npm-cache.tar.gz -C vendor` 得到） | 20.0 MB |
+| `vendor/npm-cache.tar.gz` | 同一 npm 缓存的压缩归档（入库；避免 Windows 自带解压工具的长路径限制，先 `tar -xzf vendor/npm-cache.tar.gz -C vendor`） | 17.8 MB |
+| `frontend/dist/` | 已构建静态资源（`index.html`、哈希化 CSS/JS/favicon）；**不入库**，由 `npm run build` 生成 | < 0.5 MB |
 
-- 校验和清单：`vendor/SHA256SUMS.txt`（54 个 wheels + npm 缓存 tar.gz + 4 个 `frontend/dist` 文件，共 59 条）。
+- 校验和清单：`vendor/SHA256SUMS.txt`（54 个 wheels + npm 缓存 tar.gz，共 55 条；`frontend/dist` 为构建产物，不再列入）。
 - 运行时安装**不需要** npm cache 或 node_modules。
 - 构建机重新构建前端：先解压缓存（若来自发布 zip）`tar -xzf vendor/npm-cache.tar.gz -C vendor`，再执行 `cd frontend && npm ci --offline --cache ../vendor/npm-cache && npm run build`。
 - Windows 离线验证：已在全新 venv 执行 `pip install --no-index --find-links vendor/wheels-win -r backend/requirements.lock`，`pip check` 无损坏依赖；Linux wheels 通过 `pip download --platform manylinux2014_x86_64 --python-version 311 --implementation cp --abi cp311 --no-deps -r requirements-dev.lock` 采集（未在 Linux 实机执行，容器/原生 Linux 首次部署时按 DEPLOYMENT 的 smoke test 验证）。
-- npm 离线验证：已在本机执行 `npm ci --offline --cache ../vendor/npm-cache` 成功重装 71 个实际安装包。
+- npm 离线验证：`vendor/npm-cache.tar.gz` 中的缓存可能落后于 `package-lock.json`（例如引入 `@excalidraw/excalidraw` 后缓存缺少 `zustand` 等新包，`npm ci --offline` 会报 `ENOTCACHED`）；遇到该情况请在可联网的构建机执行 `npm ci --cache ../vendor/npm-cache` 重新填充缓存并更新 `vendor/npm-cache.tar.gz` 与校验和。
 - Windows 一键入口：`start-traceboard.bat` 调用 `scripts/one-click.ps1`。仅在机器上找不到 64 位 Python 3.11 时，联网下载并校验官方 Python 3.11.9 安装包（SHA256 `5ee42c4eee1e6b4464bb23722f90b45303f79442df63083f05322f1785f5fdde`）；Python 运行时依赖本身始终优先从 `vendor/wheels-win` 离线安装。使用 `-Offline` 可完全禁止下载。
 
 ## 4. 不在依赖清单中的东西（有意为之）

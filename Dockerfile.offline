@@ -1,5 +1,7 @@
 # Offline-friendly image: only needs the python:3.11-slim-bookworm base image
-# loaded in the intranet Docker daemon. Frontend dist and wheels are in the repo.
+# loaded in the intranet Docker daemon. Wheels are in the repo; frontend/dist is
+# a build artifact (not in git): run `cd frontend && npm ci && npm run build`
+# first, or unpack the offline release zip which ships the prebuilt dist.
 FROM python:3.11-slim-bookworm
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
