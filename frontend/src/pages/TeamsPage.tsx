@@ -15,6 +15,7 @@ import {
   X,
 } from "lucide-react";
 import { ApiError, api, errorMessage, setCsrfToken } from "../api";
+import { TeamLogo } from "../components/TeamLogo";
 import { useToast } from "../components/Toast";
 import type {
   AuthSession,
@@ -61,6 +62,58 @@ export function TeamsPage({
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [busyTeamId, setBusyTeamId] = useState<string | null>(null);
+  const [logoBusy, setLogoBusy] = useState(false);
+  const editingTeam = editingId ? teams.find((team) => team.id === editingId) ?? null : null;
+
+  const applyTeamUpdate = useCallback((updated: TeamSummary) => {
+    setTeams((prev) => prev.map((team) => (team.id === updated.id ? updated : team)));
+  }, []);
+
+  const uploadLogoFile = async (file: File) => {
+    if (!editingId) return;
+    if (!/^image\/(png|jpeg|webp|svg\+xml)$/.test(file.type)) {
+      setFormError("Logo 仅支持 PNG / JPG / WebP / SVG。");
+      return;
+    }
+    if (file.size > 512 * 1024) {
+      setFormError("Logo 文件不能超过 512 KB。");
+      return;
+    }
+    setLogoBusy(true);
+    setFormError(null);
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ""));
+        reader.onerror = () => reject(new Error("读取图片失败"));
+        reader.readAsDataURL(file);
+      });
+      const response = await api.setTeamLogo(editingId, dataUrl);
+      applyTeamUpdate(response.team);
+      await onSessionRefresh();
+      notify("团队 Logo 已更新", "success");
+    } catch (err) {
+      setFormError(errorMessage(err, "上传 Logo 失败。"));
+    } finally {
+      setLogoBusy(false);
+    }
+  };
+
+  const clearLogo = async () => {
+    if (!editingId) return;
+    setLogoBusy(true);
+    setFormError(null);
+    try {
+      const response = await api.setTeamLogo(editingId, null);
+      applyTeamUpdate(response.team);
+      await onSessionRefresh();
+      notify("已恢复默认团队 Logo", "success");
+    } catch (err) {
+      setFormError(errorMessage(err, "恢复默认 Logo 失败。"));
+    } finally {
+      setLogoBusy(false);
+    }
+  };
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -299,6 +352,45 @@ export function TeamsPage({
                   autoComplete="off"
                 />
               </div>
+              {editingId ? (
+                <div className="form-field team-logo-field">
+                  <span className="team-logo-field-label">团队 Logo</span>
+                  <div className="team-logo-editor">
+                    <TeamLogo team={editingTeam} size={48} />
+                    <div className="team-logo-editor-actions">
+                      <label className="btn btn-secondary btn-small team-logo-upload">
+                        {logoBusy ? "处理中…" : editingTeam?.has_logo ? "更换 Logo" : "上传 Logo"}
+                        <input
+                          type="file"
+                          accept="image/png,image/jpeg,image/webp,image/svg+xml"
+                          hidden
+                          disabled={logoBusy}
+                          data-testid="team-logo-input"
+                          onChange={(event) => {
+                            const file = event.target.files?.[0];
+                            event.target.value = "";
+                            if (file) void uploadLogoFile(file);
+                          }}
+                        />
+                      </label>
+                      {editingTeam?.has_logo ? (
+                        <button
+                          type="button"
+                          className="btn btn-quiet btn-small"
+                          disabled={logoBusy}
+                          data-testid="team-logo-clear"
+                          onClick={() => void clearLogo()}
+                        >
+                          恢复默认
+                        </button>
+                      ) : null}
+                      <span className="field-help">
+                        进入团队后顶部显示此 Logo；未上传时按团队名自动生成。PNG / JPG / WebP / SVG，≤ 512 KB，建议 256×256 方形。
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              ) : null}
               <p className="field-help">
                 创建后会自动进入该团队的「数据源与设置」，再配置个人令牌、产品、研发项目、交付项目与工作项类型。
                 此处的名称、令牌、缓存、交付关系来源与本地关联、白板都不与其他团队共享。
@@ -370,9 +462,7 @@ export function TeamsPage({
                     data-testid={`team-card-${team.id}`}
                   >
                     <div className="board-card-top">
-                      <span className="board-card-icon">
-                        <LayoutGrid size={19} aria-hidden="true" />
-                      </span>
+                      <TeamLogo team={team} size={34} className="board-card-logo" />
                       <div>
                         <h3>
                           {team.name}

@@ -35,6 +35,7 @@ import { BranchCard } from "../components/BranchCard";
 import { NodeInspector } from "../components/NodeInspector";
 import { useRefreshSync } from "../components/RefreshSync";
 import { useToast } from "../components/Toast";
+import { setBrandOverrideTeam } from "../teamBrand";
 import type {
   BoardResponse,
   DeliveryMode,
@@ -370,6 +371,7 @@ export function BoardPage({
       setTeamInfo(null);
       setTeamChecked(true);
       setTeamRequestContext(null);
+      setBrandOverrideTeam(null);
       return;
     }
     let active = true;
@@ -382,6 +384,7 @@ export function BoardPage({
         if (!active) return;
         setTeamInfo(response.team);
         setTeamRequestContext(response.team.id);
+        setBrandOverrideTeam(response.team);
         setTeamChecked(true);
       })
       .catch((err) => {
@@ -392,11 +395,13 @@ export function BoardPage({
         // Fall back to legacy project-name/identifier resolution.
         setTeamInfo(null);
         setTeamRequestContext(null);
+        setBrandOverrideTeam(null);
         setTeamChecked(true);
       });
     return () => {
       active = false;
       setTeamRequestContext(null);
+      setBrandOverrideTeam(null);
     };
   }, [onSessionExpired, routeProjectKey]);
 

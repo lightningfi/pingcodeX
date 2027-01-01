@@ -349,6 +349,8 @@ export interface TeamSummary {
   projects: TeamProjectRef[];
   created_by_name: string;
   can_manage: boolean;
+  has_logo: boolean;
+  logo_updated_at: number;
   created_at: number;
   updated_at: number;
 }

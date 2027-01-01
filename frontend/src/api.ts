@@ -199,6 +199,11 @@ export const api = {
       method: "PUT",
       body: JSON.stringify({ kind, period_id: periodId }),
     }),
+  setTeamLogo: (teamId: string, logo: string | null) =>
+    request<{ team: TeamSummary }>(`/teams/${encodeURIComponent(teamId)}/logo`, {
+      method: "PUT",
+      body: JSON.stringify({ logo }),
+    }),
   links: () => request<LinksResponse>("/links"),
   linkSuggestions: () => request<LinkSuggestionsResponse>("/link-suggestions"),
   addLink: (featureId: string, storyId: string) =>

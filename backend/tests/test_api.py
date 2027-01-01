@@ -1604,3 +1604,81 @@ def test_session_exposes_lan_addresses_for_share_links(client):
     addresses = demo.json().get("lan_addresses")
     assert isinstance(addresses, list)
     assert all(isinstance(item, str) and not item.startswith("127.") for item in addresses)
+
+
+def test_team_logo_upload_clear_and_permissions(client, monkeypatch):
+    class OtherUserPingCodeClient(FakePingCodeClient):
+        async def myself(self):
+            return {
+                "id": "pc-user-2",
+                "name": "另一位成员",
+                "email": "other@corp.local",
+                "timezone": "Asia/Shanghai",
+            }
+
+    monkeypatch.setattr(main_module, "PingCodeClient", FakePingCodeClient)
+    base_url = "https://pingcode.corp.test"
+    setup = client.post(
+        "/api/setup/connect",
+        json={"token": FakePingCodeClient.valid_token, "base_url": base_url},
+    )
+    assert setup.status_code == 200, setup.text
+    team_id = setup.json()["active_team"]["id"]
+    headers = {"X-CSRF-Token": setup.json()["csrf_token"]}
+    assert setup.json()["active_team"]["has_logo"] is False
+    assert client.get(f"/api/teams/{team_id}/logo").status_code == 404
+
+    png = (
+        "data:image/png;base64,"
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+    )
+    uploaded = client.put(f"/api/teams/{team_id}/logo", json={"logo": png}, headers=headers)
+    assert uploaded.status_code == 200, uploaded.text
+    assert uploaded.json()["team"]["has_logo"] is True
+    assert uploaded.json()["team"]["logo_updated_at"] > 0
+
+    logo = client.get(f"/api/teams/{team_id}/logo")
+    assert logo.status_code == 200
+    assert logo.headers["content-type"].startswith("image/png")
+    assert logo.content.startswith(b"\x89PNG")
+
+    bad = client.put(
+        f"/api/teams/{team_id}/logo",
+        json={"logo": "data:image/png;base64,bm90YXBuZw=="},
+        headers=headers,
+    )
+    assert bad.status_code == 422
+    assert bad.json()["error"]["code"] == "INVALID_TEAM_LOGO"
+    bad_type = client.put(
+        f"/api/teams/{team_id}/logo",
+        json={"logo": "data:text/plain;base64,aGk="},
+        headers=headers,
+    )
+    assert bad_type.status_code == 422
+
+    assert client.delete("/api/session", headers=headers).status_code == 200
+    anonymous = client.put(f"/api/teams/{team_id}/logo", json={"logo": png})
+    assert anonymous.status_code == 401
+
+    monkeypatch.setattr(main_module, "PingCodeClient", OtherUserPingCodeClient)
+    login = client.post(
+        "/api/session",
+        json={"token": FakePingCodeClient.valid_token, "base_url": base_url},
+    )
+    other_headers = {"X-CSRF-Token": login.json()["csrf_token"]}
+    denied = client.put(f"/api/teams/{team_id}/logo", json={"logo": png}, headers=other_headers)
+    assert denied.status_code == 403
+    assert denied.json()["error"]["code"] == "TEAM_OWNER_REQUIRED"
+
+    monkeypatch.setattr(main_module, "PingCodeClient", FakePingCodeClient)
+    relogin = client.post(
+        "/api/session",
+        json={"token": FakePingCodeClient.valid_token, "base_url": base_url},
+    )
+    owner_headers = {"X-CSRF-Token": relogin.json()["csrf_token"]}
+    cleared = client.put(
+        f"/api/teams/{team_id}/logo", json={"logo": None}, headers=owner_headers
+    )
+    assert cleared.status_code == 200, cleared.text
+    assert cleared.json()["team"]["has_logo"] is False
+    assert client.get(f"/api/teams/{team_id}/logo").status_code == 404

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import csv
 import hmac
 import html as html_lib
@@ -35,6 +36,7 @@ from .models import (
     SprintLeaveUpdate,
     TeamCreate,
     TeamCredentialUpdate,
+    TeamLogoUpdate,
     TeamSwitch,
     WhiteboardSave,
     WorkspaceSettings,
@@ -384,6 +386,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "projects": projects,
             "created_by_name": team.get("created_by_name") or team["configured_by_name"],
             "can_manage": can_manage_team(team, viewer) if viewer is not None else False,
+            "has_logo": bool(team.get("logo_mime")),
+            "logo_updated_at": float(team.get("logo_updated_at") or 0),
             "created_at": team["created_at"],
             "updated_at": team["updated_at"],
         }
@@ -987,6 +991,69 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if not db.delete_team(team_id):
             raise AppError(404, "TEAM_NOT_FOUND", "团队不存在或已被删除。")
         return {"ok": True}
+
+    LOGO_DATA_URL_RE = re.compile(
+        r"^data:image/(png|jpeg|webp|svg\+xml);base64,([A-Za-z0-9+/=\s]+)$"
+    )
+    MAX_TEAM_LOGO_BYTES = 512 * 1024
+
+    def decode_logo_data_url(value: str) -> tuple[str, bytes]:
+        match = LOGO_DATA_URL_RE.fullmatch(value.strip())
+        if not match:
+            raise AppError(
+                422,
+                "INVALID_TEAM_LOGO",
+                "团队 Logo 需为 PNG / JPEG / WebP / SVG 的 base64 data URL。",
+            )
+        subtype = match.group(1)
+        try:
+            blob = base64.b64decode(match.group(2), validate=False)
+        except Exception as exc:  # noqa: BLE001 - binascii.Error / ValueError
+            raise AppError(422, "INVALID_TEAM_LOGO", "团队 Logo 数据无法解析。") from exc
+        if not blob or len(blob) > MAX_TEAM_LOGO_BYTES:
+            raise AppError(422, "INVALID_TEAM_LOGO", "团队 Logo 大小需在 1B–512KB 之间。")
+        looks_right = (
+            (subtype == "png" and blob.startswith(b"\x89PNG\r\n\x1a\n"))
+            or (subtype == "jpeg" and blob.startswith(b"\xff\xd8"))
+            or (subtype == "webp" and blob[:4] == b"RIFF" and blob[8:12] == b"WEBP")
+            or (subtype == "svg+xml" and b"<svg" in blob[:4000])
+        )
+        if not looks_right:
+            raise AppError(422, "INVALID_TEAM_LOGO", "团队 Logo 文件内容与声明的类型不符。")
+        return f"image/{subtype}", blob
+
+    @app.get("/api/teams/{team_id}/logo")
+    def get_team_logo(team_id: str) -> Response:
+        logo = db.get_team_logo(team_id)
+        if logo is None:
+            raise AppError(404, "TEAM_LOGO_NOT_FOUND", "该团队尚未设置 Logo。")
+        mime, blob = logo
+        return Response(
+            content=blob,
+            media_type=mime,
+            headers={"Cache-Control": "no-cache"},
+        )
+
+    @app.put("/api/teams/{team_id}/logo")
+    def put_team_logo(
+        team_id: str,
+        body: TeamLogoUpdate,
+        session: dict[str, Any] = Depends(current_session),
+    ) -> dict[str, Any]:
+        """Upload (or clear) the team logo. Only the team's owning SM may change it."""
+
+        team = db.get_team(team_id)
+        if team is None:
+            raise AppError(404, "TEAM_NOT_FOUND", "团队不存在或已被删除。")
+        ensure_team_owner(session, team)
+        if body.logo is None or not body.logo.strip():
+            db.clear_team_logo(team_id)
+        else:
+            mime, blob = decode_logo_data_url(body.logo)
+            db.set_team_logo(team_id, mime, blob)
+        row = db.get_team(team_id)
+        assert row is not None
+        return {"team": team_public(row, session)}
 
     @app.delete("/api/session")
     def logout(

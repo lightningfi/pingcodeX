@@ -16,7 +16,9 @@ import {
 import { Brand } from "./Brand";
 import { RefreshProgressStrip } from "./RefreshSync";
 import { SidePanel } from "./SidePanel";
+import { TeamLogo } from "./TeamLogo";
 import type { SessionInfo } from "../types";
+import { useBrandOverrideTeam } from "../teamBrand";
 import { avatarTone, cn, initials } from "../utils";
 
 export type WorkspaceRole = "scrum_master" | "developer";
@@ -121,6 +123,9 @@ export function AppShell({ session, role, readOnly = false, onLogout, children }
   const location = useLocation();
   const [rulesOpen, setRulesOpen] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
+  const overrideTeam = useBrandOverrideTeam();
+  const sessionTeam = session.authenticated ? session.active_team : null;
+  const brandTeam = overrideTeam ?? sessionTeam ?? null;
   const roleLabel =
     role === "developer" ? "Developer" : readOnly ? "团队成员" : "Scrum Master";
   const isGuest = !session.authenticated;
@@ -152,8 +157,21 @@ export function AppShell({ session, role, readOnly = false, onLogout, children }
     <div className="app-shell top-shell">
       <header className="topbar">
         <div className="topbar-inner">
-          <NavLink to={homePath} className="topbar-brand" aria-label="Traceboard 计划检查">
-            <Brand compact />
+          <NavLink
+            to={homePath}
+            className="topbar-brand"
+            aria-label={brandTeam ? `${brandTeam.name} 团队` : "Traceboard 计划检查"}
+          >
+            {brandTeam ? (
+              <>
+                <TeamLogo team={brandTeam} size={30} />
+                <span className="brand-copy">
+                  <strong data-testid="brand-team-name">{brandTeam.name}</strong>
+                </span>
+              </>
+            ) : (
+              <Brand compact />
+            )}
           </NavLink>
           <nav className="topnav" aria-label="主导航">
             {navItems.map((item) => {

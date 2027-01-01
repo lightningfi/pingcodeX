@@ -88,6 +88,9 @@ class Database:
                     configured_by_name TEXT NOT NULL DEFAULT '',
                     created_by_id TEXT NOT NULL DEFAULT '',
                     created_by_name TEXT NOT NULL DEFAULT '',
+                    logo_mime TEXT NOT NULL DEFAULT '',
+                    logo_blob BLOB,
+                    logo_updated_at REAL NOT NULL DEFAULT 0,
                     created_at REAL NOT NULL,
                     updated_at REAL NOT NULL
                 );
@@ -220,6 +223,16 @@ class Database:
             if "created_by_name" not in team_columns:
                 conn.execute(
                     "ALTER TABLE teams ADD COLUMN created_by_name TEXT NOT NULL DEFAULT ''"
+                )
+            if "logo_mime" not in team_columns:
+                conn.execute(
+                    "ALTER TABLE teams ADD COLUMN logo_mime TEXT NOT NULL DEFAULT ''"
+                )
+            if "logo_blob" not in team_columns:
+                conn.execute("ALTER TABLE teams ADD COLUMN logo_blob BLOB")
+            if "logo_updated_at" not in team_columns:
+                conn.execute(
+                    "ALTER TABLE teams ADD COLUMN logo_updated_at REAL NOT NULL DEFAULT 0"
                 )
             conn.execute(
                 "UPDATE teams SET created_by_id = configured_by_id, "
@@ -572,6 +585,41 @@ class Database:
         with self._lock, self._connect() as conn:
             cursor = conn.execute("DELETE FROM teams WHERE id = ?", (team_id,))
         return cursor.rowcount > 0
+
+    def set_team_logo(
+        self,
+        team_id: str,
+        mime: str,
+        blob: bytes,
+        now: float | None = None,
+    ) -> bool:
+        now = now if now is not None else time.time()
+        with self._lock, self._connect() as conn:
+            cursor = conn.execute(
+                "UPDATE teams SET logo_mime = ?, logo_blob = ?, logo_updated_at = ?, "
+                "updated_at = ? WHERE id = ?",
+                (mime, sqlite3.Binary(blob), now, now, team_id),
+            )
+        return cursor.rowcount > 0
+
+    def clear_team_logo(self, team_id: str, now: float | None = None) -> bool:
+        now = now if now is not None else time.time()
+        with self._lock, self._connect() as conn:
+            cursor = conn.execute(
+                "UPDATE teams SET logo_mime = '', logo_blob = NULL, logo_updated_at = ?, "
+                "updated_at = ? WHERE id = ?",
+                (now, now, team_id),
+            )
+        return cursor.rowcount > 0
+
+    def get_team_logo(self, team_id: str) -> tuple[str, bytes] | None:
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT logo_mime, logo_blob FROM teams WHERE id = ?", (team_id,)
+            ).fetchone()
+        if not row or not row["logo_mime"] or row["logo_blob"] is None:
+            return None
+        return str(row["logo_mime"]), bytes(row["logo_blob"])
 
     # ------------------------------------------------------------------- catalog
     def save_catalog(

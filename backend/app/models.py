@@ -157,6 +157,14 @@ class WhiteboardSave(BaseModel):
         return value.strip()
 
 
+class TeamLogoUpdate(BaseModel):
+    """Team logo as a base64 data URL (PNG / JPEG / WebP / SVG); empty clears it."""
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    logo: str | None = Field(default=None, max_length=1_600_000)
+
+
 class CurrentPeriodUpdate(BaseModel):
     """Team-wide current quarter / sprint set by the owning Scrum Master."""
 
