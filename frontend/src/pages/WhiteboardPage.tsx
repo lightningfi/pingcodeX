@@ -101,14 +101,19 @@ interface ConflictInfo {
 const CARD_KIND = "traceboard-workitem" as const;
 const COLUMN_KIND = "traceboard-column" as const;
 const CARD_WIDTH = 340;
-const LINK_COLOR = "#2563a8";
-const CARD_COLORS: Record<string, { stroke: string; bg: string }> = {
-  requirement: { stroke: "#2f7560", bg: "#eaf4ef" },
-  feature: { stroke: "#3f7d70", bg: "#edf6f3" },
-  story: { stroke: "#4c77a6", bg: "#edf3fa" },
-  task: { stroke: "#8067a8", bg: "#f3eff9" },
-  other: { stroke: "#6c766f", bg: "#f3f4f2" },
+const CARD_COLORS: Record<string, { stroke: string; bg: string; soft: string }> = {
+  // Palette aligned with the app design tokens (--brand / --blue / --violet / --muted).
+  requirement: { stroke: "#1f6f5c", bg: "#fffdf8", soft: "#e3f0eb" },
+  feature: { stroke: "#3f7d70", bg: "#fffdf8", soft: "#eaf3ef" },
+  story: { stroke: "#35699d", bg: "#fffdf8", soft: "#e8f0f9" },
+  task: { stroke: "#6c5aa1", bg: "#fffdf8", soft: "#efecf8" },
+  other: { stroke: "#6d7b74", bg: "#fffdf8", soft: "#f2eee4" },
 };
+const CARD_INK = "#172821";
+const CARD_INK_SOFT = "#34473f";
+const CARD_MUTED = "#6d7b74";
+const CARD_LINE = "#e8e2d6";
+const CARD_DIVIDER = "#ede8dc";
 
 let fallbackIdCounter = 0;
 
@@ -267,15 +272,6 @@ function collectDescendantTasks(node: PlanNode, into: PlanNode[] = []): PlanNode
   return into;
 }
 
-function cardRowText(node: PlanNode, maxUnits: number): string {
-  const details = `${node.assignee?.name || "未分配"} · ${estimateText(node.estimate_hours)}`;
-  const prefix = `${node.key} `;
-  const separator = " · ";
-  const available = maxUnits - textUnits(prefix) - textUnits(separator) - textUnits(details);
-  const title = truncateUnits(node.title || "（无标题）", Math.max(6, available));
-  return `${prefix}${title}${separator}${details}`;
-}
-
 function cardMetaFor(item: PlanNode): Record<string, unknown> {
   return {
     kind: CARD_KIND,
@@ -284,7 +280,7 @@ function cardMetaFor(item: PlanNode): Record<string, unknown> {
     title: item.title,
     role: item.role,
     htmlUrl: item.html_url || null,
-    cardRev: 2,
+    cardRev: 5,
   };
 }
 
@@ -321,9 +317,8 @@ function buildCardElements(item: PlanNode, x: number, y: number): ExcalidrawElem
   const ownerInitials = item.assignee ? initials(item.assignee.name || "?") : "?";
   const dateText = item.start || item.due ? formatRange(item.start, item.due) : "未排期";
   const roleLabel = ROLE_SHORT[item.role] || "工作项";
-  const titleText = normalizeTitle(item.title, 19.2, 2);
   const W = CARD_WIDTH;
-  const PAD = 16;
+  const PAD = 18;
   const innerWidth = W - PAD * 2;
   const extra: Record<string, unknown>[] = [];
   const shared = {
@@ -385,104 +380,69 @@ function buildCardElements(item: PlanNode, x: number, y: number): ExcalidrawElem
     });
   };
 
-  let cursor = y + 12;
+  let cursor = y + 18;
 
-  // Header: key badge + role label. The key badge itself links to this work item.
+  // Header: key chip + role label, matching the soft-chip language used elsewhere.
   const badgeWidth = Math.min(160, Math.max(52, Math.ceil(textUnits(item.key) * 6.6) + 18));
   const badgeLinkProps = itemLinkData ? { customData: { ...meta, ...itemLinkData } } : {};
-  pushRect("tbcard-badge", x + PAD, cursor, badgeWidth, 18, "#ffffff", palette.stroke, badgeLinkProps);
-  pushText("tbcard-key", x + PAD + 9, cursor + 3.5, item.key, 10.5, palette.stroke, badgeLinkProps);
-  pushText("tbcard-role", x + PAD + badgeWidth + 8, cursor + 3.5, roleLabel, 10.5, "#5d6c64");
-  cursor += 25;
+  pushRect("tbcard-badge", x + PAD, cursor, badgeWidth, 20, palette.soft, palette.stroke, {
+    ...badgeLinkProps,
+    strokeWidth: 1,
+  });
+  pushText("tbcard-key", x + PAD + 9, cursor + 4.5, item.key, 10.5, palette.stroke, badgeLinkProps);
+  pushText("tbcard-role", x + PAD + badgeWidth + 9, cursor + 4.5, roleLabel, 10.5, CARD_MUTED);
+  cursor += 32;
 
-  // Title
+  // Title: two lines max, sized so the longest CJK title still fits the width.
+  const titleSize = 15;
+  const titleText = normalizeTitle(item.title, Math.floor(innerWidth / titleSize) - 1, 2);
   const titleLines = Math.max(1, titleText.split("\n").length);
-  pushText("tbcard-title", x + PAD, cursor, titleText, 14.5, "#1f2b26");
-  cursor += titleLines * 19 + 8;
+  pushText("tbcard-title", x + PAD, cursor, titleText, titleSize, CARD_INK);
+  cursor += titleLines * 20 + 13;
 
-  // Divider under the title
-  pushRect("tbcard-div", x + PAD, cursor, innerWidth, 1, "#d9e3dd", "#d9e3dd", {
+  // Divider + meta block (owner, schedule) keeps the same left edge as the title.
+  pushRect("tbcard-div", x + PAD, cursor, innerWidth, 1, CARD_DIVIDER, CARD_DIVIDER, {
     strokeWidth: 0,
     roundness: null,
   });
-  cursor += 9;
+  cursor += 13;
 
-  // Owner row: avatar badge + name
-  pushRect("tbcard-avatar", x + PAD, cursor, 22, 22, palette.stroke, palette.stroke);
-  pushText("tbcard-avatar-initials", x + PAD + 5.5, cursor + 5.5, ownerInitials, 9, "#ffffff");
-  pushText("tbcard-owner", x + PAD + 29, cursor + 4.5, `负责人：${owner}`, 11.5, "#2b4037");
-  cursor += 28;
+  pushRect("tbcard-avatar", x + PAD, cursor, 24, 24, palette.stroke, palette.stroke);
+  pushText("tbcard-avatar-initials", x + PAD + 6, cursor + 6, ownerInitials, 10, "#ffffff");
+  pushText("tbcard-owner", x + PAD + 32, cursor + 4.5, owner, 12, CARD_INK_SOFT);
+  cursor += 24 + 8;
+  pushText("tbcard-schedule", x + PAD, cursor, dateText, 11.5, CARD_MUTED);
+  cursor += 17 + 14;
 
-  // Schedule row
-  pushText("tbcard-schedule", x + PAD, cursor, `排期：${dateText}`, 11, "#56645d");
-  cursor += 20;
 
-  const pushBulletRow = (
-    text: string,
-    color: string,
-    size = 11,
-    advance = 16,
-    linkNode?: PlanNode,
-  ) => {
-    const linkProps = linkNode ? linkPropsFor(linkNode) : {};
-    const isLink = Boolean(linkNode && linkDataFor(linkNode));
-    const rowY = cursor;
-    pushRect("tbcard-bullet", x + PAD + 1, rowY + 5, 5, 5, palette.stroke, palette.stroke, linkProps);
-    pushText(
-      "tbcard-row",
-      x + PAD + 13,
-      rowY,
-      isLink ? `${text} ↗` : text,
-      size,
-      isLink ? LINK_COLOR : color,
-      linkProps,
+  // Body: one soft panel with aligned rows (summary line first, then children).
+  // Rows share a single type scale and left edge so cards of any shape line up.
+  type CardRow = { label: string; node?: PlanNode };
+  const rows: CardRow[] = [];
+  const rowLabel = (node: PlanNode, availUnits: number) => {
+    const details = `${node.assignee?.name || "未分配"} · ${estimateText(node.estimate_hours)}`;
+    const separator = " · ";
+    const title = truncateUnits(
+      node.title || "（无标题）",
+      Math.max(4, availUnits - textUnits(details) - textUnits(separator)),
     );
-    if (isLink && linkNode) {
-      // Underline the key prefix and cover the whole row with a transparent
-      // hit area so hovering/clicking the row targets its PingCode link.
-      const keyWidth = Math.max(18, textUnits(linkNode.key) * size * 1.02 + 2);
-      pushRect("tbcard-ul", x + PAD + 13, rowY + size * 1.32, keyWidth, 1, LINK_COLOR, LINK_COLOR, {
-        strokeWidth: 0,
-        roundness: null,
-      });
-      extra.push({
-        type: "rectangle",
-        id: newId("tbcard-row-link"),
-        x: x + PAD + 6,
-        y: rowY - 1,
-        width: innerWidth - 6,
-        height: Math.max(advance - 1, 10),
-        strokeColor: "transparent",
-        backgroundColor: "transparent",
-        strokeWidth: 0,
-        roundness: null,
-        groupIds: [groupId],
-        ...shared,
-        ...linkProps,
-      });
-    }
-    cursor += advance;
+    return `${title}${separator}${details}`;
   };
 
   if (item.role === "requirement") {
     const features = item.children.filter((child) => child.role === "feature");
     if (features.length === 0) {
-      pushBulletRow("关联特性：无", "#7a6752");
+      rows.push({ label: "关联特性：无" });
     } else {
       const featureEstimates = features
         .map((feature) => feature.estimate_hours)
         .filter((hours): hours is number => hasEstimate(hours));
       const missing = features.length - featureEstimates.length;
       const total = featureEstimates.reduce((sum, hours) => sum + hours, 0);
-      pushBulletRow(
-        `特性 ${features.length} 项 · 特性预估合计 ${formatHours(total)}h${missing > 0 ? `（${missing} 项未填）` : ""}`,
-        palette.stroke,
-        11,
-        18,
-      );
-      for (const feature of features) {
-        pushBulletRow(cardRowText(feature, 29), "#2b4037", 10.8, 15.5, feature);
-      }
+      rows.push({
+        label: `特性 ${features.length} 项 · 预估合计 ${formatHours(total)}h${missing > 0 ? `（${missing} 项未填）` : ""}`,
+      });
+      for (const feature of features) rows.push({ label: "", node: feature });
     }
   } else if (item.role === "story") {
     const tasks = collectDescendantTasks(item);
@@ -491,48 +451,85 @@ function buildCardElements(item: PlanNode, x: number, y: number): ExcalidrawElem
       .filter((hours): hours is number => hasEstimate(hours));
     const missing = tasks.length - taskEstimates.length;
     const taskSum = taskEstimates.reduce((sum, hours) => sum + hours, 0);
-    pushBulletRow(
-      `工时：故事 ${estimateText(item.estimate_hours)} · 子任务合计 ${tasks.length > 0 ? `${formatHours(taskSum)}h` : "—"}${missing > 0 ? `（${missing} 项未填）` : ""}`,
-      palette.stroke,
-      11,
-      18,
-    );
+    rows.push({
+      label: `故事工时 ${estimateText(item.estimate_hours)} · 子任务合计 ${tasks.length > 0 ? `${formatHours(taskSum)}h` : "—"}${missing > 0 ? `（${missing} 项未填）` : ""}`,
+    });
     if (tasks.length === 0) {
-      pushBulletRow("子任务：无", "#667c73");
+      rows.push({ label: "子任务：无" });
     } else {
-      for (const task of tasks) {
-        pushBulletRow(cardRowText(task, 29), "#2b4037", 10.8, 15.5, task);
-      }
+      for (const task of tasks) rows.push({ label: "", node: task });
     }
   } else {
-    pushBulletRow(`预估：${estimateText(item.estimate_hours)}`, palette.stroke, 11, 18);
+    rows.push({ label: `预估工时 ${estimateText(item.estimate_hours)}` });
     if (item.role === "feature") {
       const stories = item.children.filter((child) => child.role === "story");
-      pushBulletRow(`关联故事：${stories.length} 项`, "#56645d", 10.8, 15.5);
+      rows.push({ label: `关联故事 ${stories.length} 项` });
     }
   }
 
-  cursor += 2;
+  const ROW_H = 19;
+  const PANEL_PAD_X = 12;
+  const PANEL_PAD_Y = 10;
+  if (rows.length > 0) {
+    const panelH = PANEL_PAD_Y * 2 + rows.length * ROW_H;
+    pushRect("tbcard-panel", x + PAD, cursor, innerWidth, panelH, palette.soft, palette.soft, {
+      strokeWidth: 0,
+    });
+    let rowY = cursor + PANEL_PAD_Y;
+    for (const row of rows) {
+      if (row.node) {
+        const linkProps = linkPropsFor(row.node);
+        const keyWidth = textUnits(row.node.key) * 10.5 + 9;
+        const availUnits = (innerWidth - PANEL_PAD_X * 2 - keyWidth) / 10.5;
+        pushText("tbcard-row-key", x + PAD + PANEL_PAD_X, rowY, row.node.key, 10.5, palette.stroke, linkProps);
+        pushText(
+          "tbcard-row",
+          x + PAD + PANEL_PAD_X + keyWidth,
+          rowY,
+          rowLabel(row.node, availUnits),
+          10.5,
+          CARD_INK_SOFT,
+          linkProps,
+        );
+        // Whole row is the click target; no per-row arrow glyph to keep it calm.
+        extra.push({
+          type: "rectangle",
+          id: newId("tbcard-row-link"),
+          x: x + PAD + PANEL_PAD_X - 4,
+          y: rowY - 3,
+          width: innerWidth - PANEL_PAD_X * 2 + 8,
+          height: ROW_H - 2,
+          strokeColor: "transparent",
+          backgroundColor: "transparent",
+          strokeWidth: 0,
+          roundness: null,
+          groupIds: [groupId],
+          ...shared,
+          ...linkProps,
+        });
+      } else {
+        pushText("tbcard-row", x + PAD + PANEL_PAD_X, rowY, row.label, 10.5, CARD_MUTED);
+      }
+      rowY += ROW_H;
+    }
+    cursor += panelH + 14;
+  }
 
-  // Link area: only this pill (plus the key badge and linked child rows) opens
-  // PingCode; a plain card click just selects it.
+  // Footer: full-width ghost button, the only place that opens PingCode from the
+  // card body (the key chip stays clickable too).
   if (htmlUrl) {
-    const pillText = `在 PingCode 打开 ${item.key} ↗`;
-    const pillHeight = 24;
-    const pillWidth = Math.max(138, Math.ceil(textUnits(pillText) * 10.5) + 24);
-    const pillX = x + W - PAD - pillWidth;
-    const pillY = cursor;
+    const footerH = 30;
     const linkData =
       itemLinkData ?? { traceboardLink: { url: htmlUrl, itemId: item.id, key: item.key, title: item.title || "" } };
     extra.push({
       type: "rectangle",
       id: newId("tbcard-link"),
-      x: pillX,
-      y: pillY,
-      width: pillWidth,
-      height: pillHeight,
+      x: x + PAD,
+      y: cursor,
+      width: innerWidth,
+      height: footerH,
       strokeColor: palette.stroke,
-      backgroundColor: palette.stroke,
+      backgroundColor: "#ffffff",
       strokeWidth: 1,
       roundness: { type: 3 },
       groupIds: [groupId],
@@ -540,17 +537,17 @@ function buildCardElements(item: PlanNode, x: number, y: number): ExcalidrawElem
       fillStyle: "solid",
       roughness: 0,
       opacity: 100,
-      customData: linkData,
+      customData: { ...meta, ...linkData },
     });
     extra.push({
       type: "text",
       id: newId("tbcard-link-text"),
-      x: pillX + 12,
-      y: pillY + 6,
-      text: pillText,
-      fontSize: 10.5,
+      x: x + PAD + 12,
+      y: cursor + 8,
+      text: `在 PingCode 打开 ${item.key}  ↗`,
+      fontSize: 11,
       fontFamily: FONT_FAMILY.Helvetica,
-      strokeColor: "#ffffff",
+      strokeColor: palette.stroke,
       textAlign: "left",
       verticalAlign: "top",
       groupIds: [groupId],
@@ -558,11 +555,11 @@ function buildCardElements(item: PlanNode, x: number, y: number): ExcalidrawElem
       fillStyle: "solid",
       roughness: 0,
       opacity: 100,
-      customData: linkData,
+      customData: { ...meta, ...linkData },
     });
-    cursor += pillHeight + 4;
+    cursor += footerH;
   }
-  cursor += 6;
+  cursor += 18;
   const height = Math.ceil(cursor - y);
 
   const skeleton = [
@@ -573,25 +570,25 @@ function buildCardElements(item: PlanNode, x: number, y: number): ExcalidrawElem
       y,
       width: W,
       height,
-      strokeColor: palette.stroke,
+      strokeColor: CARD_LINE,
       backgroundColor: palette.bg,
       strokeWidth: 1.25,
       roundness: { type: 3 },
       groupIds: [groupId],
       ...shared,
-      ...(htmlUrl ? { link: htmlUrl } : {}),
     },
+    // Inset left accent rail (no roundness so it never bulges past the card's corner).
     {
       type: "rectangle",
       id: newId("tbcard-accent"),
-      x,
-      y,
-      width: 6,
-      height,
+      x: x + 1,
+      y: y + 14,
+      width: 4,
+      height: Math.max(height - 28, 1),
       strokeColor: palette.stroke,
       backgroundColor: palette.stroke,
       strokeWidth: 0,
-      roundness: { type: 3 },
+      roundness: null,
       groupIds: [groupId],
       ...shared,
     },
@@ -604,10 +601,10 @@ function buildCardElements(item: PlanNode, x: number, y: number): ExcalidrawElem
 
 function buildScrumColumnElements(x: number, y: number): ExcalidrawElement[] {
   const columns = [
-    { name: "待办", sub: "To do", stroke: "#8b98a4", bg: "#f7f8f9" },
-    { name: "进行中", sub: "In progress", stroke: "#4c77a6", bg: "#f3f7fc" },
-    { name: "评审中", sub: "Review", stroke: "#b18343", bg: "#fcf8f0" },
-    { name: "已完成", sub: "Done", stroke: "#3f7d70", bg: "#f2f8f5" },
+    { name: "待办", sub: "To do", stroke: "#6d7b74", bg: "#f5f2ea", title: "#34473f" },
+    { name: "进行中", sub: "In progress", stroke: "#35699d", bg: "#eef3f9", title: "#35699d" },
+    { name: "评审中", sub: "Review", stroke: "#b17616", bg: "#fbf4e4", title: "#8e5c0a" },
+    { name: "已完成", sub: "Done", stroke: "#1f6f5c", bg: "#eaf3ef", title: "#1f6f5c" },
   ];
   const skeleton: unknown[] = [];
   columns.forEach((column, index) => {
@@ -646,7 +643,7 @@ function buildScrumColumnElements(x: number, y: number): ExcalidrawElement[] {
         text: column.name,
         fontSize: 18,
         fontFamily: FONT_FAMILY.Helvetica,
-        strokeColor: column.stroke,
+        strokeColor: column.title,
         textAlign: "left",
         verticalAlign: "top",
         ...common,
@@ -659,7 +656,7 @@ function buildScrumColumnElements(x: number, y: number): ExcalidrawElement[] {
         text: column.sub,
         fontSize: 11,
         fontFamily: FONT_FAMILY.Helvetica,
-        strokeColor: "#7a8880",
+        strokeColor: "#8b9791",
         textAlign: "left",
         verticalAlign: "top",
         ...common,
@@ -984,8 +981,8 @@ export default function WhiteboardPage({
   const workItemsByIdRef = useRef(workItemsById);
   workItemsByIdRef.current = workItemsById;
 
-  // Rebuild cards saved by older builds (no cardRev 2) in place so they also
-  // gain the clickable key badge, subtask-row links and hover hints.
+  // Rebuild cards saved by older builds (cardRev < 5) in place so they gain
+  // the unified design-system styling and clean link affordances.
   const cardUpgradeKeyRef = useRef(-1);
   useEffect(() => {
     if (!editorReady || !sourceBoard) return;
@@ -1005,20 +1002,52 @@ export default function WhiteboardPage({
     if (groups.size === 0) return;
     const replaced = new Map<number, ExcalidrawElement[]>();
     const skipped = new Set<number>();
+    // Bounding boxes of every card, used to sweep up orphan link fragments left
+    // behind by older card builds (they carried traceboardLink but no card meta,
+    // so the group scan above cannot see them and they used to linger as stray
+    // pills floating on top of the new layout).
+    const cardBoxes: Array<{ itemId: string; x1: number; y1: number; x2: number; y2: number }> = [];
     let changed = false;
     for (const indices of groups.values()) {
       const first = current[indices[0]];
-      const data = readTraceboardData(first);
-      if (data && data.cardRev === 2) continue;
-      const meta = readCardMeta(first);
-      const item = meta ? workItemsByIdRef.current.get(meta.itemId) : null;
-      if (!item) continue;
       const groupElements = indices.map((index) => current[index]);
       const minX = Math.min(...groupElements.map((element) => Number(element.x || 0)));
       const minY = Math.min(...groupElements.map((element) => Number(element.y || 0)));
+      const maxX = Math.max(
+        ...groupElements.map((element) => Number(element.x || 0) + Number(element.width || 0)),
+      );
+      const maxY = Math.max(
+        ...groupElements.map((element) => Number(element.y || 0) + Number(element.height || 0)),
+      );
+      const meta = readCardMeta(first);
+      if (meta) cardBoxes.push({ itemId: meta.itemId, x1: minX - 8, y1: minY - 8, x2: maxX + 8, y2: maxY + 8 });
+      const data = readTraceboardData(first);
+      if (data && data.cardRev === 5) continue;
+      const item = meta ? workItemsByIdRef.current.get(meta.itemId) : null;
+      if (!item) continue;
       replaced.set(indices[0], buildCardElements(item, minX, minY));
       indices.slice(1).forEach((index) => skipped.add(index));
       changed = true;
+    }
+    // Sweep orphan fragments that sit inside a card of the same work item but are
+    // not part of that card's group.
+    if (cardBoxes.length > 0) {
+      current.forEach((element, index) => {
+        if (skipped.has(index) || replaced.has(index)) return;
+        if (readTraceboardData(element)) return; // owns card/column meta -> keep
+        const custom = element.customData as { traceboardLink?: { itemId?: string } } | undefined;
+        const itemId = custom?.traceboardLink?.itemId;
+        if (!itemId) return;
+        const cx = Number(element.x || 0) + Number(element.width || 0) / 2;
+        const cy = Number(element.y || 0) + Number(element.height || 0) / 2;
+        const inside = cardBoxes.some(
+          (box) => box.itemId === itemId && cx >= box.x1 && cx <= box.x2 && cy >= box.y1 && cy <= box.y2,
+        );
+        if (inside) {
+          skipped.add(index);
+          changed = true;
+        }
+      });
     }
     if (!changed) return;
     const next: ExcalidrawElement[] = [];

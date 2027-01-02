@@ -1707,6 +1707,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if session.get("user_id"):
             payload["user_id"] = session.get("user_id")
             payload["auth_kind"] = account_kind
+        # Rebuilding from the team's sealed credential drops the operator's
+        # identity fields. Without re-propagating role/is_platform_admin,
+        # session_public falls back to role="member" and a Scrum Master who
+        # simply switches teams (or opens /team?view=... afterwards) is shown
+        # as a regular member with the management nav and controls removed.
+        if user_row is not None:
+            payload["role"] = str(user_row.get("role") or "scrum_master")
+            payload["is_platform_admin"] = bool(int(user_row.get("is_platform_admin") or 0))
+        else:
+            payload["role"] = str(session.get("role") or "scrum_master")
+            payload["is_platform_admin"] = bool(session.get("is_platform_admin"))
         session_token = str(session.get("token") or "")
         # Per-team credentials stay authoritative when they still work. But if a
         # team's stored PAT is dead (expired/revoked/lost scope), an owner who

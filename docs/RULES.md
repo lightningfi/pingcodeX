@@ -256,7 +256,7 @@ Traceboard 不复刻一套工作项模型，而是读取 PingCode 的产品管�
 - **单任务槽**：每个工作区同一时间只允许一个 `running` 刷新任务；没有第二排队位。任务进行中任何再次触发（无论哪个用户）都返回同一个 job id（`POST /api/sync/jobs` 返回 `reused:true`），不会再访问 PingCode。
 - **触发入口**：`/team` 与 `/board` 的「刷新数据」、`SYNC_REQUIRED` 错误态的「立即同步数据」、设置页「立即同步」、设置页「保存并同步」都通过同一任务槽；`POST /api/sync` 作为外部脚本的同步等待兼容接口，仍使用同一任务槽。
 - **刷新中不影响旧缓存**：远程读取全部在内存完成；读取期间数据库保持旧快照，看板/团队页可继续读取旧数据。全部成功后才在一个 SQLite 事务中发布工作项、产品需求/工单/关系与同步元数据，并释放任务槽。
-- **进度可见**：任务对象包含 `status / phase / progress / started_by / started_at / updated_at / finished_at / result / error`；`GET /api/sync/status` 返回 `{active,last}`。所有已打开页面通过约 1.2 秒的可见标签页轮询显示顶部全局进度条（百分比、阶段、发起人），隐藏标签页暂停、重新可见或聚焦时立即检查。
+- **进度可见**：任务对象包含 `status / phase / progress / started_by / started_at / updated_at / finished_at / result / error`；`GET /api/sync/status` 返回 `{active,last}`。所有已打开页面通过自适应可见标签页轮询（任务运行中约 1.5 秒、空闲约 5 秒）显示顶部全局进度条（百分比、阶段、发起人），隐藏标签页暂停、重新可见或聚焦时立即检查。
 - **全员刷新**：任一任务成功完成后，所有页面依据 `last.id` 去重，弹出全局消息「数据已刷新…所有页面已更新」，当前页静默重新读取数据（`/board`、`/team`、`/links`）并保留搜索、筛选、展开等本地状态；不强制整页 reload。`/settings` 通过 session 刷新同步时间/同步标记。
 - **失败**：任务 `failed` 时释放任务槽，记录安全 `error = {status, code, message}`；不提交旧缓存的新版本，所有页面收到错误提示但不刷新旧数据。页面上一次失败后允许再次触发。
 - **边界**：任务槽与最近任务状态在单进程内存中，当前部署固定单 Uvicorn worker；多 worker/多实例部署需要共享队列与状态存储。按用户确认暂不加角色校验，任何已登录用户都可触发刷新和保存配置。
@@ -347,3 +347,10 @@ Traceboard 不复刻一套工作项模型，而是读取 PingCode 的产品管�
 - **后端门控**：新增 `team_has_settings` 与 `ensure_team_configured_for_viewer(team, payload)`，违规返回 `403 TEAM_NOT_CONFIGURED`（"该团队尚未完成数据源配置，暂不可访问，请联系创建该团队的 Scrum Master 完成配置。"）。覆盖入口：`viewer_session`（团队深链 `team_ref` 分支与 cookie 活动团队分支，影响 `/api/board`、`/api/links`、`/api/link-suggestions`、`/api/board/export.csv`、`/api/sync/status`、`whiteboard_view_session` 全部白板端点）、`GET /api/teams/resolve`、`GET /api/catalog`、`GET /api/team-options`（仅返回已配置团队）、`POST /api/my/team`（拒绝绑定未配置团队）、`WS /api/ws/whiteboard`（`ws_session_payload` 拒绝并关闭 4401）。`can_manage_team` 对 `_shared_viewer` 返回假，故匿名始终被拦截。
 - **前端表现**：`TeamPlanPage` / `BoardPage` 对 `TEAM_NOT_CONFIGURED`（以及非 owner 的 `SETTINGS_REQUIRED`）显示「团队暂不可访问」+ 后端说明，**不展示**「前往数据源设置」与「打开追溯检查」管理入口；owner 仍见「前往数据源设置」。`App.tsx` 团队深链解析失败时按 `TEAM_NOT_CONFIGURED` 展示「团队暂不可访问」而非「未找到该团队」。`SelectTeamPage` 空态文案改为「还没有已完成数据源配置的团队」。
 - **开放时机**：owner 保存数据源配置（`has_settings` 变真）后，`team-options` 立即可见、`select_my_team` 与匿名 `resolve`/白板/WS 自动恢复；若尚未同步，访问数据页得到 `409 SYNC_REQUIRED`（属正常待同步态，非封闭）。
+
+## 19. 团队切换不降级 + 规划卡片设计口径（2027-01-02 实现口径）
+
+- **切换团队保留身份**：`POST /api/session/team` 的会话载荷由 `team_session_payload(team)` 重建（团队令牌、工作区、can_manage 都按目标团队重算），但身份字段必须重新回填 `role` 与 `is_platform_admin`，否则 `session_public` 会退回 `role="member"`，Scrum Master 只要切一次团队（或随后打开 `/team?view=quarter&period=...` 深链）就会被当成普通成员，顶栏丢掉「配置数据源」、页面按成员权限只读。修复后：SM 在自己创建的团队之间切换，`role` 恒为 `scrum_master`、`can_manage` 恒为真。
+- **白板卡片结构（cardRev 5）**：统一为 6 段——密钥 chip（可点开工作项）+ 角色标签 / 标题（15px，最多两行）/ 分隔线 / 负责人（实心头像 + 姓名）/ 日期 / 浅色底板内的行列表（首行为汇总，其余为子项：key 用主题色、其余用正文色）/ 底部整行 ghost 按钮「在 PingCode 打开 KEY ↗」。卡片背景不再设置 Excalidraw 的 `link` 属性（那会在卡片外右上角画一个游离的外链角标），链接只保留在 chip、行 hit area 与底部按钮上。
+- **卡片版本升级与残留清理**：`cardRev` 不匹配的历史卡片会在加载时原地重建；重建前按组记录每张卡片包围盒，并清扫「带 `traceboardLink` 但无卡片 meta、且中心落在同工作项卡片内」的孤儿元素（旧版本遗留的悬浮 pill）。新建卡片的按钮/行元素必须写入完整 `traceboard` meta，否则下一轮清扫会把它误判为孤儿。
+- **轮询频率**：`/api/sync/status` 自适应轮询——有任务运行或刚提交时 1.5 秒，空闲时 5 秒；隐藏标签页暂停，聚焦/可见时立即补一次。避免空闲页面常驻 1.2 秒高频请求。

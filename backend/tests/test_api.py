@@ -2992,3 +2992,45 @@ def test_unconfigured_team_is_private_to_owner_and_opens_after_setup(client, mon
         f"/api/ws/whiteboard?kind=team&quarter=2027-Q1&client=anon2&team={team_id}"
     ) as ws:
         assert ws.receive_json()["type"] == "presence"
+
+
+def test_scrum_master_keeps_role_and_manage_after_switching_teams(client, monkeypatch):
+    """Switching between own teams must not downgrade an SM to a regular member."""
+
+    monkeypatch.setattr(main_module, "PingCodeClient", FakePingCodeClient)
+    base_url = "https://pingcode.corp.test"
+    sm = client.post(
+        "/api/auth/register",
+        json={"username": "switch-sm", "password": "password-123", "role": "scrum_master"},
+    )
+    assert sm.status_code == 200, sm.text
+    h = {"X-CSRF-Token": sm.json()["csrf_token"]}
+    assert client.post(
+        "/api/my/tokens", json={"token": FakePingCodeClient.valid_token}, headers=h
+    ).status_code == 200
+    c1 = client.post("/api/teams", json={"name": "切换团队一"}, headers=h)
+    assert c1.status_code == 200, c1.text
+    t1 = c1.json()["active_team"]
+    h = {"X-CSRF-Token": c1.json()["csrf_token"]}
+    assert client.get("/api/catalog?refresh=true").status_code == 200
+    configure_team_settings(client, h)
+    assert client.post("/api/sync", headers=h).status_code == 200
+    c2 = client.post("/api/teams", json={"name": "切换团队二"}, headers=h)
+    assert c2.status_code == 200, c2.text
+    t2 = c2.json()["active_team"]
+    h = {"X-CSRF-Token": c2.json()["csrf_token"]}
+    assert t1["id"] != t2["id"]
+
+    # Switch back to team one and open /team?view=quarter&period=... equivalent.
+    switched = client.post("/api/session/team", json={"team_id": t1["id"]}, headers=h)
+    assert switched.status_code == 200, switched.text
+    body = switched.json()
+    assert body["role"] == "scrum_master"
+    assert body["can_manage"] is True
+    assert body["active_team"]["id"] == t1["id"]
+    h = {"X-CSRF-Token": body["csrf_token"]}
+    sess = client.get("/api/session").json()
+    assert sess["role"] == "scrum_master"
+    assert sess["can_manage"] is True
+    board = client.get("/api/board?view=quarter&period=2027-Q1").json()
+    assert board["team_periods"]["locked"] is False

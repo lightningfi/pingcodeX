@@ -13,7 +13,11 @@ import { ApiError, api, errorMessage } from "../api";
 import type { SyncJob, SyncStatusResponse } from "../types";
 import { useToast } from "./Toast";
 
-const POLL_INTERVAL_MS = 1200;
+// Poll quickly only while a refresh job is actually running; when idle, check
+// rarely (plus on tab focus / visibility change) so other tabs' jobs are still
+// picked up without hammering /api/sync/status on every open page.
+const ACTIVE_POLL_MS = 1500;
+const IDLE_POLL_MS = 5_000;
 const WAIT_POLL_MS = 350;
 const WAIT_TIMEOUT_MS = 180_000;
 
@@ -136,9 +140,16 @@ export function RefreshSyncProvider({
     startingRef.current = false;
 
     void pollStatusOnce();
+  }, [workspaceKey, pollStatusOnce]);
+
+  // Adaptive polling: while a job is running (or being submitted) check every
+  // 1.5s to follow progress; otherwise back off to 5s. Tab focus / visibility
+  // changes always trigger an immediate check so cross-tab jobs are detected.
+  useEffect(() => {
+    const busy = Boolean(active) || starting;
     const timer = window.setInterval(() => {
       if (document.visibilityState === "visible") void pollStatusOnce();
-    }, POLL_INTERVAL_MS);
+    }, busy ? ACTIVE_POLL_MS : IDLE_POLL_MS);
     const checkOnReturn = () => {
       if (document.visibilityState === "visible") void pollStatusOnce();
     };
@@ -149,7 +160,7 @@ export function RefreshSyncProvider({
       document.removeEventListener("visibilitychange", checkOnReturn);
       window.removeEventListener("focus", checkOnReturn);
     };
-  }, [workspaceKey, pollStatusOnce]);
+  }, [active, starting, pollStatusOnce]);
 
   const startRefresh = useCallback(async (): Promise<SyncJob | null> => {
     if (!canRefresh) return null;

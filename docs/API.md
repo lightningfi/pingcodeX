@@ -255,7 +255,7 @@ Scrum Master 首次配置入口。请求体同 `POST /api/session`。首次调�
 
 #### `GET /api/sync/status`
 
-返回 `{ "active": job|null, "last": job|null }`。`active` 是当前运行任务；`last` 是最近结束的任务（成功或失败），在进程重启后清空。前端约每 1.2 秒在可见标签页轮询；隐藏时暂停，回到页面/窗口聚焦时立即检查。
+返回 `{ "active": job|null, "last": job|null }`。`active` 是当前运行任务；`last` 是最近结束的任务（成功或失败），在进程重启后清空。前端在可见标签页自适应轮询（任务运行中约 1.5 秒一次、空闲时约 5 秒一次）；隐藏时暂停，回到页面/窗口聚焦时立即检查。
 
 完成成功通知格式：`last.status === "succeeded"`，`last.result` 与下方同步结果同形。失败时 `last.error = {status, code, message}`，旧缓存不变。前端根据 `last.id` 去重：同一任务只提示和刷新一次。
 

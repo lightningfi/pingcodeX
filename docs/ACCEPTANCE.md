@@ -329,7 +329,7 @@ backend\.venv\Scripts\python.exe -X utf8 qa\configure_real_workspace.py
 
 ### 11.3 前端实现
 
-- 新增 `components/RefreshSync.tsx`：`RefreshSyncProvider` 包裹已认证的 `AppShell`；约每 1.2 秒在可见标签页轮询 `/api/sync/status`（隐藏时暂停，`visibilitychange`/`focus` 恢复时立即检查）；用 `last.id` 去重，首次加载只建基线。
+- 新增 `components/RefreshSync.tsx`：`RefreshSyncProvider` 包裹已认证的 `AppShell`；在可见标签页自适应轮询 `/api/sync/status`（任务运行中 1.5 秒一次，空闲时 5 秒一次；隐藏时暂停，`visibilitychange`/`focus` 恢复时立即检查）；用 `last.id` 去重，首次加载只建基线。
 - `RefreshProgressStrip` 在 `AppShell` 顶部（topbar 下）显示全局进度条：`数据刷新中 · 80% · 正在同步产品需求、来源工单与关联 · 发起人：…`；所有页面/所有登录用户看到同一个进度，不仅发起者。
 - 任务成功完成后：provider 弹全局 toast「数据已刷新：已同步 …。所有页面已更新。」→ 调用 `onSessionRefresh()` 更新 session → `dataRevision` 递增；`BoardPage` / `TeamPlanPage` / `LinksPage` 静默重读数据（保留本地状态），`SettingsPage` 通过 session 更新同步时间。任务失败：全局错误 toast，不重载旧数据。
 - `BoardPage` / `TeamPlanPage` 的「刷新数据」、`SYNC_REQUIRED` 错误态按钮、Settings 的「立即同步」都走 `startRefresh()`；Settings 的「保存并同步」走 `startRefreshAndWait()`，成功后跳转 `/board`，失败在表单内保留可重试提示（旧配置/缓存不清空）。
