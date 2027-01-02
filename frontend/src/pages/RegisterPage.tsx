@@ -145,7 +145,7 @@ export function RegisterPage({ onAuthenticated }: RegisterPageProps) {
               </button>
             </div>
             <p className="field-help">
-              只查看团队计划/追溯检查无需注册，直接用分享链接；注册成员账号主要为协作编辑规划白板。
+              只查看团队计划、追溯检查与规划白板无需注册，直接用分享链接；注册成员账号可协作编辑规划白板。
             </p>
           </div>
           {error ? (

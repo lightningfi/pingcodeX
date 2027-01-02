@@ -59,7 +59,7 @@ export function SelectTeamPage({ session, onAuthenticated }: SelectTeamPageProps
         <h1>选择你所在的团队</h1>
         <p>
           普通成员账号需要绑定一个团队（暂不支持同时加入多个团队）。绑定后即可查看该团队的团队计划、追溯检查，并协作编辑规划白板。
-          只查看分享内容无需登录，直接打开团队分享链接即可。
+          只查看团队计划、追溯检查与规划白板无需登录，直接打开团队分享链接即可。
         </p>
         {error ? (
           <div className="form-error" role="alert" data-testid="select-team-error">

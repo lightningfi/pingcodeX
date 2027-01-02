@@ -32,8 +32,8 @@ interface TeamsPageProps {
   onAuthenticated: (session: AuthSession) => void;
 }
 
-function boardPath(name: string): string {
-  return `/board/${encodeURIComponent(name)}`;
+function teamSharePath(name: string): string {
+  return `/team/${encodeURIComponent(name)}`;
 }
 
 function formatUpdatedAt(seconds: number): string {
@@ -292,16 +292,14 @@ export function TeamsPage({
     }
   };
 
-  const copyShareLink = async (teamName: string, kind: "board" | "plan") => {
-    const path =
-      kind === "board"
-        ? boardPath(teamName)
-        : `/team/${encodeURIComponent(teamName)}`;
-    const label = kind === "board" ? "追溯检查" : "团队计划";
-    const url = `${shareOrigin(session.lan_addresses)}${path}`;
+  // One share link per team. It opens 团队计划 and the recipient can switch to
+  // 追溯检查 / 规划白板 from the read-only nav, so a second link would only add
+  // ambiguity about which one to send.
+  const copyShareLink = async (teamName: string) => {
+    const url = `${shareOrigin(session.lan_addresses)}${teamSharePath(teamName)}`;
     try {
       await navigator.clipboard.writeText(url);
-      notify(`已复制团队「${teamName}」的${label}分享链接`, "success");
+      notify(`已复制团队「${teamName}」的分享链接`, "success");
     } catch {
       notify("复制失败，请手动复制地址栏中的链接", "error");
     }
@@ -319,8 +317,8 @@ export function TeamsPage({
           <h1>团队</h1>
           <p>
             {isMember
-              ? "从下面的团队入口进入团队计划、追溯检查或规划白板；也可直接使用分享链接，无需登录。"
-              : "团队是配置与数据的作用域：每个团队独立维护产品/项目关系、交付关系来源、缓存和白板；成员从团队入口只读使用。"}
+              ? "从下面的团队入口进入团队计划、追溯检查或规划白板。"
+              : "团队是配置与数据的作用域：每个团队独立维护产品/项目关系、交付关系来源、缓存和白板。Scrum Master 负责创建、配置与分享；成员登录后选择所属团队，可查看团队计划与追溯检查并编辑规划白板。"}
           </p>
         </div>
         <div className="page-actions">
@@ -388,7 +386,7 @@ export function TeamsPage({
                   autoComplete="off"
                 />
                 <p className="field-help">
-                  成员直达地址：<code>/board/{name.trim() || "团队名称"}</code>。匹配时不区分大小写，并忽略空格、连字符与下划线；不能包含 / \ ? #。
+                  分享地址：<code>/team/{name.trim() || "团队名称"}</code>（无需登录，只读查看团队计划、追溯检查与规划白板）。匹配时不区分大小写，并忽略空格、连字符与下划线；不能包含 / \ ? #。
                 </p>
               </div>
               <div className="form-field">
@@ -521,7 +519,7 @@ export function TeamsPage({
               <span className="section-count">{teams.length} 个</span>
             </div>
             <p>
-              Scrum Master 选择团队进入工作台或配置；团队成员直接使用 <code>/board/团队名称</code> 只读访问。
+              Scrum Master 选择团队进入工作台或配置；分享链接无需登录，只读查看该团队的团队计划、追溯检查与规划白板。
             </p>
           </div>
 
@@ -577,30 +575,18 @@ export function TeamsPage({
                     </div>
                     <div className="board-card-link">
                       <Link2 size={14} aria-hidden="true" />
-                      <code>/board/{team.name}</code>
+                      <code>/team/{team.name}</code>
                       {isMember ? null : (
-                        <>
-                          <button
-                            type="button"
-                            className="btn btn-quiet btn-small"
-                            onClick={() => void copyShareLink(team.name, "board")}
-                            data-testid={`copy-team-${team.id}`}
-                            title="复制追溯检查分享链接（无需登录，只读）"
-                          >
-                            <Copy size={14} aria-hidden="true" />
-                            复制追溯链接
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-quiet btn-small"
-                            onClick={() => void copyShareLink(team.name, "plan")}
-                            data-testid={`copy-plan-link-${team.id}`}
-                            title="复制团队计划分享链接（无需登录，只读）"
-                          >
-                            <Copy size={14} aria-hidden="true" />
-                            复制计划链接
-                          </button>
-                        </>
+                        <button
+                          type="button"
+                          className="btn btn-quiet btn-small"
+                          onClick={() => void copyShareLink(team.name)}
+                          data-testid={`copy-team-${team.id}`}
+                          title="复制团队分享链接（无需登录，可查看团队计划、追溯检查与规划白板）"
+                        >
+                          <Copy size={14} aria-hidden="true" />
+                          复制分享链接
+                        </button>
                       )}
                     </div>
                     {team.can_manage ? (
