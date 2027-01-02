@@ -562,6 +562,63 @@ export function SettingsPage({
     );
   }
 
+  const credentialForm = !session.demo && session.can_manage ? (
+    <div className="team-credential-form" data-testid="team-credential-form">
+      <label htmlFor="team-credential-token">新的个人访问令牌</label>
+      <input
+        id="team-credential-token"
+        data-testid="team-credential-input"
+        type="password"
+        autoComplete="new-password"
+        spellCheck={false}
+        value={credentialToken}
+        onChange={(event) => {
+          setCredentialToken(event.target.value);
+          setCredentialError(null);
+          setCredentialSuccess(null);
+        }}
+        placeholder="仅用于当前团队，保存后不回显"
+        disabled={credentialSaving}
+      />
+      <p>
+        只替换当前团队的数据读取令牌，并立即验证目录读取权限；个人身份由当前 Scrum Master
+        会话确认，只需项目、产品等读取权限，不会改变其他团队。
+      </p>
+      {credentialError ? (
+        <span
+          className="team-credential-feedback is-error"
+          role="alert"
+          data-testid="team-credential-error"
+        >
+          {credentialError}
+        </span>
+      ) : null}
+      {credentialSuccess ? (
+        <span
+          className="team-credential-feedback is-success"
+          role="status"
+          data-testid="team-credential-success"
+        >
+          {credentialSuccess}
+        </span>
+      ) : null}
+      <button
+        type="button"
+        className="btn btn-secondary btn-block btn-small"
+        onClick={() => void updateTeamCredential()}
+        disabled={credentialSaving || credentialToken.trim().length < 8}
+        data-testid="team-credential-submit"
+      >
+        {credentialSaving ? (
+          <Loader2 size={14} className="spin" aria-hidden="true" />
+        ) : (
+          <ShieldCheck size={14} aria-hidden="true" />
+        )}
+        {credentialSaving ? "验证团队令牌中…" : "验证并更新令牌"}
+      </button>
+    </div>
+  ) : null;
+
   if (catalogError) {
     return (
       <div data-testid="settings-page">
@@ -573,21 +630,38 @@ export function SettingsPage({
           teamBaseUrl={session.active_team?.base_url}
           onSwitchTeam={() => navigate("/teams")}
         />
-        <div className="state-card error-state" role="alert">
-          <span className="state-icon">
-            <CircleAlert size={26} aria-hidden="true" />
-          </span>
-          <span className="eyebrow">CATALOG UNAVAILABLE</span>
-          <h2>无法读取 PingCode 项目目录</h2>
-          <p>{catalogError.message}</p>
-          <div className="state-actions">
-            <button type="button" className="btn btn-primary" onClick={() => void loadCatalog(false)}>
-              重试
-            </button>
-            <button type="button" className="btn btn-secondary" onClick={() => navigate("/team")}>
-              返回团队计划
-            </button>
+        <div className={session.can_manage && !session.demo ? "settings-layout" : undefined}>
+          <div className="settings-main">
+            <div className="state-card error-state" role="alert">
+              <span className="state-icon">
+                <CircleAlert size={26} aria-hidden="true" />
+              </span>
+              <span className="eyebrow">CATALOG UNAVAILABLE</span>
+              <h2>无法读取 PingCode 项目目录</h2>
+              <p>{catalogError.message}</p>
+              <div className="state-actions">
+                <button type="button" className="btn btn-primary" onClick={() => void loadCatalog(false)}>
+                  重试
+                </button>
+                <button type="button" className="btn btn-secondary" onClick={() => navigate("/team")}>
+                  返回团队计划
+                </button>
+              </div>
+            </div>
           </div>
+          {credentialForm ? (
+            <aside className="settings-aside">
+              <section className="aside-card connection-card">
+                <div className="aside-card-head">
+                  <h3>更新本团队令牌</h3>
+                </div>
+                <p className="field-help">
+                  如果当前团队绑定的令牌已过期或缺少上述权限，可在这里为「{session.active_team?.name || "当前团队"}」单独换一个有效令牌，其他团队不受影响。
+                </p>
+                {credentialForm}
+              </section>
+            </aside>
+          ) : null}
         </div>
       </div>
     );
@@ -1107,62 +1181,7 @@ export function SettingsPage({
                       className={cn("team-credential-chevron", credentialOpen && "is-open")}
                     />
                   </button>
-                  {credentialOpen ? (
-                    <div className="team-credential-form" data-testid="team-credential-form">
-                      <label htmlFor="team-credential-token">新的个人访问令牌</label>
-                      <input
-                        id="team-credential-token"
-                        data-testid="team-credential-input"
-                        type="password"
-                        autoComplete="new-password"
-                        spellCheck={false}
-                        value={credentialToken}
-                        onChange={(event) => {
-                          setCredentialToken(event.target.value);
-                          setCredentialError(null);
-                          setCredentialSuccess(null);
-                        }}
-                        placeholder="仅用于当前团队，保存后不回显"
-                        disabled={credentialSaving}
-                      />
-                      <p>
-                        只替换当前团队的数据读取令牌，并立即验证目录读取权限；个人身份由当前 Scrum Master
-                        会话确认，只需项目、产品等读取权限，不会改变其他团队。
-                      </p>
-                      {credentialError ? (
-                        <span
-                          className="team-credential-feedback is-error"
-                          role="alert"
-                          data-testid="team-credential-error"
-                        >
-                          {credentialError}
-                        </span>
-                      ) : null}
-                      {credentialSuccess ? (
-                        <span
-                          className="team-credential-feedback is-success"
-                          role="status"
-                          data-testid="team-credential-success"
-                        >
-                          {credentialSuccess}
-                        </span>
-                      ) : null}
-                      <button
-                        type="button"
-                        className="btn btn-secondary btn-block btn-small"
-                        onClick={() => void updateTeamCredential()}
-                        disabled={credentialSaving || busy || credentialToken.trim().length < 8}
-                        data-testid="team-credential-submit"
-                      >
-                        {credentialSaving ? (
-                          <Loader2 size={14} className="spin" aria-hidden="true" />
-                        ) : (
-                          <ShieldCheck size={14} aria-hidden="true" />
-                        )}
-                        {credentialSaving ? "验证团队令牌中…" : "验证并更新令牌"}
-                      </button>
-                    </div>
-                  ) : null}
+                  {credentialOpen ? credentialForm : null}
                 </div>
               ) : null}
               {session.demo ? (

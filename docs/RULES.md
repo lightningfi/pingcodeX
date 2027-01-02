@@ -283,3 +283,10 @@ Traceboard 不复刻一套工作项模型，而是读取 PingCode 的产品管�
 - **白板实时协作**：`WS /api/ws/whiteboard?kind=team&quarter=...&client=...`（或 `kind=personal&doc_id=...`；匿名附 `team=<team_id>`）。房间键 `team:<workspace>:<quarter>` / `doc:<id>`；消息：`presence{clients:[{id,name,color}]}`、`elements{elements,from}`（转发给同房间其他人，不回发发送者）、`saved{version,title,updated_at,updated_by_name}`（任一保存成功后广播，客户端同步版本）。前端本地变更 180ms 节流广播；收到远端元素时通过 `updateScene` 应用并跳过本地自动保存；`saved` 之外的持久化仍走 REST，`409 WHITEBOARD_VERSION_CONFLICT` 保留为断线兜底。
 - **卡片点击与版式**：整卡单击只选中；只有当点击位置落在带 `customData.traceboardLink.url` 的元素内才打开链接——包括卡片底部「在 PingCode 打开 <编号> ↗」胶囊、左上角编号徽章、以及每个子任务/特性行（整行透明热区，文字为链接蓝并带 `↗` 与编号下划线）；链接元素携带 `{url, itemId, key, title}`，鼠标悬停时显示提示（在 PingCode 打开 <编号> + 标题），靠近视口边缘自动翻转。同一工作项可重复添加（每张为独立元素组）。卡片元素：编号徽章、角色名、标题、分隔线、负责人头像块、排期行、圆点指标/子项行、Link 胶囊；保留「负责人：」「特性 N 项 · 特性预估合计」「工时：故事 … · 子任务合计」文案。旧版本生成的已保存卡片（`customData.traceboard.cardRev` 缺失）在加载时会按当前缓存数据就地重建以补上编号/子项链接。
 - **白板导出**：前端 `exportToBlob` 导出整张 PNG；`serializeAsJSON` 导出 `.excalidraw` 文件；不改动服务端数据。
+
+## 11. 2027-01-02 令牌配置与权限报错口径
+
+- **接口 → 所需权限映射**（`pingcode.py: _PERMISSION_HINTS`，401/403 的 `details.required_permission` 与提示文案均使用）：`/v2/myself` → 个人身份读取（access_token / 账号信息读取）；`/v2/pjm/projects` → 项目读取；`/v2/pjm/workitem/workitem_types` → 工作项类型读取；`/v2/pjm/workitems` → 工作项读取；`/v2/pjm/sprints` → 迭代读取；`/v2/ship/products` → 产品管理读取；`/v2/ship/tickets` → 产品管理 · 工单读取；`/v2/ship/ideas` → 产品管理 · 需求读取；`/v2/relations` → 产品管理 · 需求关联读取；`/v1/project/work_items/{id}/relations` → 工作项关联读取。
+- **401 vs 403**：401 `PINGCODE_UNAUTHORIZED` 表示令牌无效/过期（如上游 code `100026` `'access_token'无效`）或缺少当前接口权限，文案同时给出上游 code/原因与当前接口所需权限；403 `PINGCODE_FORBIDDEN` 明确写出「当前令牌缺少『{required_permission}』权限」、接口路径与上游返回；两者 `details` 均含 `upstream_status/upstream_code/upstream_message/endpoint/required_permission`。
+- **切换团队与失效团队令牌**：`POST /api/session/team` 默认仍使用目标团队自己的已存凭据（保持多团队令牌隔离）；仅当当前登录用户是目标团队创建者、会话与团队 `base_url` 相同，且探测目标团队已存令牌的 `/v2/pjm/projects` 或 `/v2/ship/products` 返回 401/403（令牌已失效/失权）时，才回退使用当前会话令牌并把该有效令牌写回团队凭据（与遗留共享工作区同步）。探测遇非鉴权错误（如网络/限流）不改用会话令牌。
+- **配置页目录加载失败可恢复**：`SettingsPage` 在 `CATALOG_UNAVAILABLE` 状态仍向团队创建者展示「更新本团队令牌」表单，可直接替换失效令牌并重载目录，不再被困在错误页。

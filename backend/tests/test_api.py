@@ -1931,3 +1931,65 @@ def test_whiteboard_realtime_ws_presence_and_element_relay(app, client, monkeypa
             presence = ws.receive_json()
             assert presence["type"] == "presence"
             assert presence["clients"][0]["name"].startswith("访客")
+
+
+def test_owner_switching_to_team_with_expired_credential_falls_back_and_heals(client, monkeypatch):
+    class StaleAwarePingCodeClient(FakePingCodeClient):
+        active_valid = {FakePingCodeClient.valid_token, "pc-stale-team-token"}
+
+        def __init__(self, base_url, token, **_kwargs):
+            if token not in type(self).active_valid:
+                raise UpstreamError(
+                    401,
+                    "PINGCODE_UNAUTHORIZED",
+                    "PingCode 个人访问令牌无效、已过期，或未授予所需授权范围。",
+                )
+            self.base_url = base_url
+            self.token = token
+
+    monkeypatch.setattr(main_module, "PingCodeClient", StaleAwarePingCodeClient)
+    base_url = "https://pingcode.corp.test"
+    setup = client.post(
+        "/api/setup/connect",
+        json={"token": FakePingCodeClient.valid_token, "base_url": base_url},
+    )
+    assert setup.status_code == 200, setup.text
+    headers = {"X-CSRF-Token": setup.json()["csrf_token"]}
+    created = client.post(
+        "/api/teams", json={"name": "过期令牌团队", "description": ""}, headers=headers
+    )
+    assert created.status_code == 200, created.text
+    team_id = created.json()["active_team"]["id"]
+    headers = {"X-CSRF-Token": created.json()["csrf_token"]}
+    bound = client.put(
+        f"/api/teams/{team_id}/credential",
+        json={"token": "pc-stale-team-token"},
+        headers=headers,
+    )
+    assert bound.status_code == 200, bound.text
+
+    # The team's stored PAT later expires / is revoked on PingCode.
+    StaleAwarePingCodeClient.active_valid = {FakePingCodeClient.valid_token}
+
+    # Logging in again with a valid PAT and switching to that team must not
+    # trap the owner in a 401 loop: it falls back to the session PAT and
+    # writes it back as the team's credential.
+    switched = client.post("/api/session/team", json={"team_id": team_id}, headers=headers)
+    assert switched.status_code == 200, switched.text
+    new_headers = {"X-CSRF-Token": switched.json()["csrf_token"]}
+    catalog = client.get("/api/catalog?refresh=true")
+    assert catalog.status_code == 200, catalog.text
+
+    db = client.app.state.db
+    team = db.get_team(team_id)
+    cipher = client.app.state.cipher
+    import json as _json
+
+    stored = _json.loads(cipher.decrypt(team["sealed_token"]))
+    assert stored["token"] == FakePingCodeClient.valid_token
+
+    # Anonymous viewers can still resolve the team without a token error.
+    assert client.delete("/api/session", headers=new_headers).status_code == 200
+    anonymous = client.get("/api/board", headers={"X-Team-Key": team_id})
+    assert anonymous.status_code == 409
+    assert anonymous.json()["error"]["code"] == "SETTINGS_REQUIRED"

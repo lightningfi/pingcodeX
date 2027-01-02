@@ -923,7 +923,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"team": team_public(team)}
 
     @app.post("/api/session/team")
-    def switch_team(
+    async def switch_team(
         body: TeamSwitch, session: dict[str, Any] = Depends(current_session)
     ) -> JSONResponse:
         if session.get("demo"):
@@ -934,7 +934,57 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         payload = team_session_payload(team)
         payload["user"] = session.get("user")
         payload["demo"] = False
+        session_token = str(session.get("token") or "")
+        # Per-team credentials stay authoritative when they still work. But if a
+        # team's stored PAT is dead (expired/revoked/lost scope), an owner who
+        # just logged in with a valid PAT would otherwise be locked out of the
+        # data-source page (and out of the form that updates the team token).
+        # Probe the stored token and fall back to the owner's session token,
+        # healing the stale team credential in place.
+        if (
+            session_token
+            and session_token != str(payload.get("token") or "")
+            and str(session.get("base_url") or "") == str(team.get("base_url") or "")
+            and can_manage_team(team, session)
+            and not await team_credential_usable(team)
+        ):
+            payload["token"] = session_token
+            sealed_payload = {
+                "token": session_token,
+                "base_url": team["base_url"],
+                "workspace_key": team["workspace_key"],
+                "demo": False,
+                "user": session.get("user") if isinstance(session.get("user"), dict) else {},
+            }
+            sealed = cipher.encrypt(json.dumps(sealed_payload, ensure_ascii=False))
+            user = sealed_payload["user"]
+            user_id = str(user.get("id") or "")
+            user_name = str(user.get("name") or "")
+            db.update_team_credentials(team["id"], sealed, user_id, user_name)
+            shared = db.get_shared_workspace()
+            if shared and shared["workspace_key"] == team["workspace_key"]:
+                db.save_shared_workspace(
+                    team["workspace_key"], team["base_url"], sealed, user_id, user_name
+                )
         return create_session_response(payload)
+
+    async def team_credential_usable(team: dict[str, Any]) -> bool:
+        """True unless PingCode rejects the team's stored PAT with 401/403."""
+
+        try:
+            stored_payload = team_session_payload(team)
+            async with new_client(stored_payload) as probe:
+                check = getattr(probe, "check_read", None)
+                if check is not None:
+                    await check("/v2/pjm/projects")
+                    await check("/v2/ship/products")
+                else:
+                    await probe.list_projects()
+            return True
+        except UpstreamError as exc:
+            return exc.status_code not in (401, 403)
+        except Exception:
+            return True
 
     @app.post("/api/teams")
     def create_team(

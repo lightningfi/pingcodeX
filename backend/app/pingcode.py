@@ -11,6 +11,30 @@ from .errors import UpstreamError
 from .security import normalize_base_url
 
 
+# Endpoint -> the exact PingCode PAT permission the call needs. Used so auth /
+# permission failures can tell the operator *which* authorization is missing
+# instead of a generic "无权访问".
+_PERMISSION_HINTS: tuple[tuple[str, str], ...] = (
+    ("/v2/myself", "个人身份读取（access_token / 账号信息读取）"),
+    ("/v2/pjm/projects", "项目读取"),
+    ("/v2/pjm/workitem/workitem_types", "工作项类型读取"),
+    ("/v2/pjm/workitems", "工作项读取"),
+    ("/v2/pjm/sprints", "迭代读取"),
+    ("/v2/ship/products", "产品管理读取"),
+    ("/v2/ship/tickets", "产品管理 · 工单读取"),
+    ("/v2/ship/ideas", "产品管理 · 需求读取"),
+    ("/v2/relations", "产品管理 · 需求关联读取"),
+    ("/v1/project/work_items/", "工作项关联读取"),
+)
+
+
+def permission_hint(path: str) -> str:
+    for prefix, label in _PERMISSION_HINTS:
+        if path == prefix or path.startswith(prefix):
+            return label
+    return "该接口的数据读取"
+
+
 class PingCodeClient:
     """Async PingCode Open API v2 client using a personal access token.
 
@@ -116,37 +140,56 @@ class PingCodeClient:
                 await asyncio.sleep(min(0.4 * (2**attempt), 4.0))
                 continue
 
-            if response.status_code == 401:
-                raise UpstreamError(
-                    401,
-                    "PINGCODE_UNAUTHORIZED",
-                    "PingCode 个人访问令牌无效、已过期，或未授予所需授权范围。",
-                )
-
-            if response.status_code == 403:
-                raise UpstreamError(
-                    403,
-                    "PINGCODE_FORBIDDEN",
-                    "PingCode 拒绝访问（403），当前账号无权访问该项目或接口。",
-                )
-
             try:
                 payload = response.json()
             except ValueError:
                 payload = None
 
+            upstream_message = ""
+            upstream_code = ""
+            if isinstance(payload, dict):
+                upstream_message = str(payload.get("message") or payload.get("msg") or "")
+                upstream_code = str(payload.get("code") or "")
+            required_permission = permission_hint(path)
+            error_details = {
+                "upstream_status": response.status_code,
+                "upstream_code": upstream_code,
+                "upstream_message": upstream_message[:300],
+                "endpoint": path,
+                "required_permission": required_permission,
+            }
+
+            if response.status_code == 401:
+                reason = upstream_message[:200] if upstream_message else "未返回原因"
+                code_note = f"，上游 code {upstream_code}" if upstream_code else ""
+                raise UpstreamError(
+                    401,
+                    "PINGCODE_UNAUTHORIZED",
+                    f"PingCode 个人访问令牌无效或已过期（HTTP 401{code_note}：{reason}）。"
+                    f"当前接口 {path} 需要「{required_permission}」权限："
+                    "请到 PingCode 重新生成个人访问令牌，并勾选该权限后再试。",
+                    error_details,
+                )
+
+            if response.status_code == 403:
+                reason = upstream_message[:200] if upstream_message else "当前账号无权访问"
+                code_note = f"，上游 code {upstream_code}" if upstream_code else ""
+                raise UpstreamError(
+                    403,
+                    "PINGCODE_FORBIDDEN",
+                    f"PingCode 拒绝访问（HTTP 403{code_note}）：当前令牌缺少「{required_permission}」权限，"
+                    f"或令牌所属账号无权访问该数据（接口 {path}，上游返回：{reason}）。"
+                    f"请在 PingCode 个人访问令牌中勾选「{required_permission}」权限后重试。",
+                    error_details,
+                )
+
             if response.status_code >= 400:
-                message = ""
-                upstream_code = ""
-                if isinstance(payload, dict):
-                    message = str(payload.get("message") or payload.get("msg") or "")
-                    upstream_code = str(payload.get("code") or "")
-                message = message[:300] if message else "请求失败"
+                message = upstream_message[:300] if upstream_message else "请求失败"
                 raise UpstreamError(
                     502,
                     "PINGCODE_API_ERROR",
                     f"PingCode 接口返回错误（{response.status_code}）：{message}",
-                    {"upstream_status": response.status_code, "upstream_code": upstream_code},
+                    error_details,
                 )
 
             if payload is None:
@@ -201,6 +244,11 @@ class PingCodeClient:
         if not isinstance(payload, dict) or not payload.get("id"):
             raise UpstreamError(502, "PINGCODE_BAD_RESPONSE", "PingCode 用户信息响应格式异常。")
         return payload
+
+    async def check_read(self, path: str) -> None:
+        """Lightweight read probe used to validate a stored team credential."""
+
+        await self._request("GET", path, params={"page_size": 1, "page_index": 0})
 
     async def list_projects(self) -> list[dict[str, Any]]:
         return await self.get_all("/v2/pjm/projects")

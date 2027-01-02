@@ -554,10 +554,10 @@ Scrum Master 首次配置入口。请求体同 `POST /api/session`。首次调�
 | 400 | `INVALID_SETTINGS` | 设置引用了不存在的项目/类型 |
 | 401 | `SESSION_REQUIRED` / `SESSION_INVALID` | 无会话/会话过期或无效 |
 | 401 | `SHARED_TOKEN_INVALID` | 共享工作区保存的 PAT 无法解密或配置损坏，需要 Scrum Master 重新连接令牌 |
-| 401 | `PINGCODE_UNAUTHORIZED` | PingCode 令牌无效、过期或 scope 不足 |
+| 401 | `PINGCODE_UNAUTHORIZED` | PingCode 令牌无效、过期或 scope 不足；`message` 会写明上游 code/原因及当前接口所需权限，`details` 含 `upstream_status/upstream_code/upstream_message/endpoint/required_permission` |
 | 403 | `CSRF_INVALID` | 缺少或不匹配 X-CSRF-Token |
 | 403 | `SCRUM_MASTER_REQUIRED` | 已登录但不是首次配置共享工作区的 Scrum Master |
-| 403 | `PINGCODE_FORBIDDEN` | 当前 PingCode 账号无权访问 |
+| 403 | `PINGCODE_FORBIDDEN` | 当前 PingCode 令牌缺少某接口权限或账号无权访问；`message` 会指明缺失权限（如「项目读取」「产品管理读取」「工作项类型读取」等）与接口、上游原因，`details` 同上 |
 | 403 | `PINGCODE_IDENTITY_FORBIDDEN` | 未绑定的数据令牌缺少 PingCode 个人身份 / `access_token` 读取权限，无法识别登录账号 |
 | 404 | `DEMO_DISABLED` | 演示工作区被服务端关闭 |
 | 404 | `WORKITEM_NOT_FOUND` / `LINK_NOT_FOUND` / `TEAM_NOT_FOUND` / `NOT_FOUND` | 资源/团队不存在 |
@@ -662,3 +662,9 @@ Authorization: Bearer {access_token}
 
 - `/api/teams` 响应每项增加 `can_manage`、`has_logo`、`logo_updated_at`；`create_team` 记录 `created_by_*` 归属。
 - `/api/whiteboard` 旧接口语义保持：`GET` 返回团队当前季度白板（可用 `?quarter=` 指定）、`PUT` body 增加可选 `quarter`。
+
+### 1.6.3 2027-01-02 令牌诊断补充
+
+- PingCode 上游 401/403 响应的 `error.message` 现在包含：上游状态码、上游 `code`、上游原始 `message`、请求的接口路径、该接口对应的具体权限名称；`error.details` 固定包含 `upstream_status`、`upstream_code`、`upstream_message`、`endpoint`、`required_permission`。
+- `POST /api/session/team`：目标团队已存令牌经探测（`/v2/pjm/projects`、`/v2/ship/products`）返回 401/403 时，团队创建者切换进入该团队会改用当前会话令牌并将该令牌写回团队凭据（与之关联的遗留共享工作区同步更新）；其他情况保持团队各自凭据。
+- 团队级权限探测方法与「数据源设置页目录加载失败仍可更新本团队令牌」说明见 `RULES.md` 第 11 节。

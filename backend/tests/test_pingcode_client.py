@@ -133,7 +133,62 @@ def test_api_error_message_is_safe_and_structured():
     assert exc.value.code == "PINGCODE_API_ERROR"
     assert exc.value.status_code == 502
     assert "bad project_id" in exc.value.message
-    assert exc.value.details == {"upstream_status": 400, "upstream_code": "E42"}
+    assert exc.value.details == {
+        "upstream_status": 400,
+        "upstream_code": "E42",
+        "upstream_message": "bad project_id",
+        "endpoint": "/v2/pjm/projects",
+        "required_permission": "项目读取",
+    }
+
+
+def test_permission_errors_name_the_missing_scope_and_upstream_reason():
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(403, json={"code": "10003", "message": "无权限访问"})
+
+    async def scenario():
+        async with PingCodeClient(
+            "https://pc.example.test", "pat", max_retries=0, transport=httpx.MockTransport(handler)
+        ) as client:
+            await client.get_all("/v2/ship/products")
+
+    with pytest.raises(UpstreamError) as exc:
+        run(scenario())
+    error = exc.value
+    assert error.status_code == 403
+    assert error.code == "PINGCODE_FORBIDDEN"
+    assert "产品管理读取" in error.message
+    assert "/v2/ship/products" in error.message
+    assert "10003" in error.message
+    assert "无权限访问" in error.message
+    assert error.details == {
+        "upstream_status": 403,
+        "upstream_code": "10003",
+        "upstream_message": "无权限访问",
+        "endpoint": "/v2/ship/products",
+        "required_permission": "产品管理读取",
+    }
+
+
+def test_invalid_token_error_reports_upstream_code_and_required_scope():
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(401, json={"code": "100026", "message": "'access_token'无效"})
+
+    async def scenario():
+        async with PingCodeClient(
+            "https://pc.example.test", "pat", max_retries=0, transport=httpx.MockTransport(handler)
+        ) as client:
+            await client.myself()
+
+    with pytest.raises(UpstreamError) as exc:
+        run(scenario())
+    error = exc.value
+    assert error.code == "PINGCODE_UNAUTHORIZED"
+    assert "个人身份读取" in error.message
+    assert "100026" in error.message
+    assert "'access_token'无效" in error.message
+    assert error.details["required_permission"] == "个人身份读取（access_token / 账号信息读取）"
+    assert error.details["upstream_code"] == "100026"
 
 
 def test_malformed_paginated_payload_is_rejected():
