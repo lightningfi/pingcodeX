@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { KeyRound, Loader2, ShieldCheck, UsersRound } from "lucide-react";
+import { CheckCircle2, KeyRound, Loader2, ShieldCheck, UsersRound } from "lucide-react";
 import { ApiError, api, errorMessage } from "../api";
 import { useToast } from "../components/Toast";
 import type { AdminUserRecord, AuthSession, MyToken } from "../types";
@@ -39,10 +39,17 @@ export function AccountPage({
   const [tokens, setTokens] = useState<MyToken[]>([]);
   const [tokenLoading, setTokenLoading] = useState(true);
   const [bindToken, setBindToken] = useState("");
-  const [bindExpires, setBindExpires] = useState("");
   const [binding, setBinding] = useState(false);
   const [bindError, setBindError] = useState<string | null>(null);
   const [bindSuccess, setBindSuccess] = useState<string | null>(null);
+  const [probe, setProbe] = useState<{
+    token: string;
+    permissions: string[];
+    identity: { id: string; name: string; display_name: string; email: string };
+    expires_note: string;
+    checked_at: number;
+  } | null>(null);
+  const [probing, setProbing] = useState(false);
 
   const [displayName, setDisplayName] = useState(session.user?.name ?? "");
   const [savingProfile, setSavingProfile] = useState(false);
@@ -88,6 +95,45 @@ export function AccountPage({
 
   const activeToken = tokens.find((item) => item.is_active) ?? null;
 
+  // Auto-check a pasted token: verify permissions + owner identity from
+  // PingCode. No manual expiry input is needed (Open API has no introspection).
+  useEffect(() => {
+    const token = bindToken.trim();
+    if (token.length < 8) {
+      setProbe(null);
+      return;
+    }
+    let active = true;
+    const timer = window.setTimeout(() => {
+      setProbing(true);
+      api
+        .probeMyToken(token)
+        .then((response) => {
+          if (!active) return;
+          setProbe({
+            token,
+            permissions: response.permissions,
+            identity: response.identity,
+            expires_note: response.expires_note,
+            checked_at: response.checked_at,
+          });
+          setBindError(null);
+        })
+        .catch((err) => {
+          if (!active) return;
+          setProbe(null);
+          setBindError(errorMessage(err, "令牌校验失败，请确认令牌有效且具备项目/产品读取权限。"));
+        })
+        .finally(() => {
+          if (active) setProbing(false);
+        });
+    }, 450);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [bindToken]);
+
   const submitBind = async () => {
     if (binding) return;
     setBindError(null);
@@ -99,11 +145,14 @@ export function AccountPage({
     }
     setBinding(true);
     try {
-      const response = await api.bindMyToken(token, bindExpires);
+      const response = await api.bindMyToken(token);
       setBindToken("");
-      setBindExpires("");
+      setProbe(null);
+      const owner = response.identity.display_name || response.identity.name;
       setBindSuccess(
-        `令牌已绑定并生效（${response.token.permissions.length} 项权限确认）` +
+        `令牌已绑定并生效（${response.token.permissions.length} 项权限确认` +
+          (owner ? `，归属 ${owner}` : "") +
+          "）" +
           (response.synced_teams > 0
             ? `；已同步更新 ${response.synced_teams} 个引用它的团队。`
             : "。"),
@@ -243,7 +292,7 @@ export function AccountPage({
               </div>
             </div>
             <p className="field-help">
-              绑定即校验（目录读取 + 权限探测）。只有最新绑定的一张生效；更新令牌会同步更新所有引用它的团队。
+              粘贴令牌后自动校验权限与归属身份（PingCode Open API 不提供有效期查询，无需手工填写）。只有最新绑定的一张生效；更新令牌会同步更新所有引用它的团队。
             </p>
             <div className="team-credential-form">
               <label htmlFor="my-token-input">新的 PingCode 个人访问令牌</label>
@@ -262,15 +311,40 @@ export function AccountPage({
                 placeholder="粘贴 pcpat_… 令牌，保存后不回显"
                 disabled={binding}
               />
-              <label htmlFor="my-token-expires">令牌有效期（选填，PingCode 创建令牌时显示）</label>
-              <input
-                id="my-token-expires"
-                data-testid="my-token-expires"
-                type="date"
-                value={bindExpires}
-                onChange={(event) => setBindExpires(event.target.value)}
-                disabled={binding}
-              />
+              {probing ? (
+                <span className="team-credential-feedback" role="status" data-testid="my-token-probing">
+                  <Loader2 size={13} className="spin" aria-hidden="true" /> 正在自动检测令牌权限与归属…
+                </span>
+              ) : null}
+              {probe && probe.token === bindToken.trim() ? (
+                <div className="token-probe-result" data-testid="my-token-probe-result">
+                  <div className="token-probe-head">
+                    <CheckCircle2 size={15} aria-hidden="true" />
+                    <strong>检测通过 · 令牌当前有效</strong>
+                  </div>
+                  <div className="token-probe-row">
+                    <span>归属身份</span>
+                    <strong>
+                      {probe.identity.display_name || probe.identity.name || "未知"}
+                      {probe.identity.email ? `（${probe.identity.email}）` : ""}
+                    </strong>
+                  </div>
+                  <div className="token-probe-row">
+                    <span>已确认权限</span>
+                    <span className="my-token-perms">
+                      {probe.permissions.length > 0
+                        ? probe.permissions.map((label) => (
+                            <span key={label} className="board-project-chip">{label}</span>
+                          ))
+                        : "未确认到读取权限"}
+                    </span>
+                  </div>
+                  <div className="token-probe-row">
+                    <span>有效期</span>
+                    <span>{probe.expires_note}</span>
+                  </div>
+                </div>
+              ) : null}
               {bindError ? (
                 <span className="team-credential-feedback is-error" role="alert" data-testid="my-token-error">
                   {bindError}
@@ -285,7 +359,7 @@ export function AccountPage({
                 type="button"
                 className="btn btn-secondary btn-block btn-small"
                 onClick={() => void submitBind()}
-                disabled={binding || bindToken.trim().length < 8}
+                disabled={binding || probing || !probe || probe.token !== bindToken.trim()}
                 data-testid="my-token-submit"
               >
                 {binding ? <Loader2 size={14} className="spin" aria-hidden="true" /> : <ShieldCheck size={14} aria-hidden="true" />}
@@ -315,7 +389,9 @@ export function AccountPage({
                         className={`my-token-expiry is-${expiryTone(token.expires_at)}`}
                         data-testid={`my-token-expiry-${token.id}`}
                       >
-                        有效期：{token.expires_at || "未记录"}
+                        {token.expires_at
+                          ? `有效期：${token.expires_at}`
+                          : "自动校验 · 有效期由 PingCode 管理"}
                         {expiryTone(token.expires_at) === "soon" ? "（临近或已过期，建议更换）" : ""}
                       </span>
                     </div>

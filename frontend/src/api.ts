@@ -154,11 +154,26 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   listMyTokens: () => request<{ tokens: MyToken[] }>("/my/tokens"),
+  probeMyToken: (token: string) =>
+    request<{
+      ok: boolean;
+      permissions: string[];
+      checks: { key: string; label: string; ok: boolean; detail: string }[];
+      identity: { id: string; name: string; display_name: string; email: string };
+      expires_at: string;
+      expires_note: string;
+      checked_at: number;
+    }>("/my/tokens/probe", {
+      method: "POST",
+      body: JSON.stringify({ token }),
+    }),
   bindMyToken: (token: string, expiresAt?: string) =>
     request<{
       token: MyToken;
       synced_teams: number;
       permission_checks: { key: string; label: string; ok: boolean; detail: string }[];
+      identity: { id: string; name: string; display_name: string; email: string };
+      expires_note: string;
     }>("/my/tokens", {
       method: "POST",
       body: JSON.stringify({ token, token_expires_at: expiresAt || "" }),

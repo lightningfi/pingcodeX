@@ -6,8 +6,9 @@ import {
   Loader2,
   LockKeyhole,
   ShieldCheck,
-  UsersRound,
+  Sparkles,
   UserRound,
+  UsersRound,
 } from "lucide-react";
 import { api, errorMessage, setCsrfToken } from "../api";
 import { Brand } from "../components/Brand";
@@ -118,71 +119,35 @@ export function AccountLoginPage({
   };
 
   return (
-    <div className="login-page role-entry-page" data-testid="account-login-page">
-      <section className="login-hero">
-        <div className="login-hero-top">
-          <Brand light />
-          <span className="hero-env-chip">
-            <LockKeyhole size={13} aria-hidden="true" />
-            {ldapEnabled ? "账号密码 · 企业域账号" : "账号密码登录"}
+    <div className="auth-layout" data-testid="account-login-page">
+      <header className="auth-header">
+        <Brand />
+        <div className="auth-header-links">
+          <span className="auth-header-tag">
+            <ShieldCheck size={13} aria-hidden="true" />
+            {ldapEnabled ? "支持企业域账号" : "团队协作工作台"}
           </span>
         </div>
-        <div className="login-hero-copy">
-          <div className="hero-kicker">
-            <span />
-            TEAM PLANNING · SHARED WORKSPACE
-          </div>
-          <h1>
-            让团队对齐计划，
-            <br />
-            在同一块<span>协作画布</span>上推进。
-          </h1>
-          <p>
-            登录后可创建或加入团队、协作编辑规划白板、查看团队计划与追溯检查。
-            只查看分享内容的成员无需注册，直接打开团队分享链接即可。
-          </p>
-        </div>
-        <TraceIllustration />
-        <div className="login-hero-bottom">
-          <div className="hero-proof">
-            <span className="hero-proof-icon">
-              <ShieldCheck size={17} aria-hidden="true" />
-            </span>
-            <span>
-              <strong>两种角色，按需选择</strong>
-              <small>Scrum Master 管理团队与数据源；成员协作编辑白板、只读查看计划与追溯</small>
-            </span>
-          </div>
-          <div className="hero-proof">
-            <span className="hero-proof-icon">
-              <UsersRound size={17} aria-hidden="true" />
-            </span>
-            <span>
-              <strong>实时多人协作</strong>
-              <small>团队成员共享白板，改动与鼠标指针即时同步，无需手动刷新</small>
-            </span>
-          </div>
-        </div>
-      </section>
+      </header>
 
-      <section className="login-panel">
-        <div className="login-card role-entry-card">
-          <div className="auth-tabs" role="tablist" aria-label="登录或注册">
+      <main className="auth-body">
+        <section className="auth-card">
+          <div className="auth-card-tabs" role="tablist" aria-label="登录或注册">
             <button
               type="button"
               role="tab"
               aria-selected={mode === "login"}
-              className={`auth-tab ${mode === "login" ? "is-active" : ""}`}
+              className={`auth-card-tab ${mode === "login" ? "is-active" : ""}`}
               data-testid="auth-tab-login"
               onClick={() => switchMode("login")}
             >
-              登录
+              密码登录
             </button>
             <button
               type="button"
               role="tab"
               aria-selected={mode === "register"}
-              className={`auth-tab ${mode === "register" ? "is-active" : ""}`}
+              className={`auth-card-tab ${mode === "register" ? "is-active" : ""}`}
               data-testid="auth-tab-register"
               onClick={() => switchMode("register")}
             >
@@ -206,15 +171,14 @@ export function AccountLoginPage({
 
           {mode === "login" ? (
             <form className="auth-form" onSubmit={(event) => void submitLogin(event)}>
-              <span className="eyebrow">SIGN IN</span>
-              <h2>欢迎回来</h2>
-              <p className="login-lead">
+              <h1 className="auth-card-title">登录</h1>
+              <p className="auth-card-sub">
                 {ldapEnabled
                   ? "输入用户名与密码；支持企业域账号与本地账号。"
                   : "输入已注册账号的用户名与密码。"}
               </p>
-              <div className="form-field">
-                <label htmlFor="account-username">用户名</label>
+              <div className="auth-field">
+                <UserRound size={16} className="auth-field-icon" aria-hidden="true" />
                 <input
                   id="account-username"
                   data-testid="account-username"
@@ -226,12 +190,12 @@ export function AccountLoginPage({
                     setUsername(event.target.value);
                     setError(null);
                   }}
-                  placeholder="用户名或企业域账号"
+                  placeholder="用户名 / 企业域账号"
                   disabled={submitting}
                 />
               </div>
-              <div className="form-field">
-                <label htmlFor="account-password">密码</label>
+              <div className="auth-field">
+                <LockKeyhole size={16} className="auth-field-icon" aria-hidden="true" />
                 <input
                   id="account-password"
                   data-testid="account-password"
@@ -248,36 +212,23 @@ export function AccountLoginPage({
               </div>
               <button
                 type="submit"
-                className="btn btn-primary btn-block"
+                className="btn btn-primary btn-block auth-submit"
                 disabled={submitting}
                 data-testid="account-login-submit"
               >
                 {submitting ? (
                   <Loader2 size={16} className="spin" aria-hidden="true" />
-                ) : (
-                  <UserRound size={16} aria-hidden="true" />
-                )}
+                ) : null}
                 {submitting ? "正在验证…" : "登录"}
                 {!submitting ? <ArrowRight size={15} aria-hidden="true" /> : null}
               </button>
-              <div className="auth-links">
-                <button
-                  type="button"
-                  className="auth-link auth-link-btn"
-                  data-testid="goto-register"
-                  onClick={() => switchMode("register")}
-                >
-                  还没有账号？立即注册（可选 Scrum Master / 成员）
-                </button>
-              </div>
             </form>
           ) : (
             <form className="auth-form" onSubmit={(event) => void submitRegister(event)}>
-              <span className="eyebrow">CREATE ACCOUNT</span>
-              <h2>注册账号</h2>
-              <p className="login-lead">选择角色，填写账号信息后即可开始使用。</p>
-              <div className="form-field">
-                <label htmlFor="register-username">用户名</label>
+              <h1 className="auth-card-title">注册账号</h1>
+              <p className="auth-card-sub">选择角色，填写账号信息后即可开始使用。</p>
+              <div className="auth-field">
+                <UserRound size={16} className="auth-field-icon" aria-hidden="true" />
                 <input
                   id="register-username"
                   data-testid="register-username"
@@ -289,12 +240,12 @@ export function AccountLoginPage({
                     setRegUsername(event.target.value);
                     setError(null);
                   }}
-                  placeholder="字母 / 数字 / 中文 / 点 / 下划线 / 连字符"
+                  placeholder="用户名（字母 / 数字 / 中文 / 点 / 下划线）"
                   disabled={submitting}
                 />
               </div>
-              <div className="form-field">
-                <label htmlFor="register-display-name">显示名（可选）</label>
+              <div className="auth-field">
+                <UserRound size={16} className="auth-field-icon" aria-hidden="true" />
                 <input
                   id="register-display-name"
                   data-testid="register-display-name"
@@ -302,12 +253,12 @@ export function AccountLoginPage({
                   value={regDisplayName}
                   maxLength={64}
                   onChange={(event) => setRegDisplayName(event.target.value)}
-                  placeholder="界面中展示的名称，例如 张三"
+                  placeholder="显示名（可选，例如 张三）"
                   disabled={submitting}
                 />
               </div>
-              <div className="form-field">
-                <label htmlFor="register-password">密码（至少 8 位）</label>
+              <div className="auth-field">
+                <LockKeyhole size={16} className="auth-field-icon" aria-hidden="true" />
                 <input
                   id="register-password"
                   data-testid="register-password"
@@ -318,11 +269,12 @@ export function AccountLoginPage({
                     setRegPassword(event.target.value);
                     setError(null);
                   }}
+                  placeholder="密码（至少 8 位）"
                   disabled={submitting}
                 />
               </div>
-              <div className="form-field">
-                <label htmlFor="register-confirm">确认密码</label>
+              <div className="auth-field">
+                <LockKeyhole size={16} className="auth-field-icon" aria-hidden="true" />
                 <input
                   id="register-confirm"
                   data-testid="register-confirm"
@@ -333,6 +285,7 @@ export function AccountLoginPage({
                     setRegConfirm(event.target.value);
                     setError(null);
                   }}
+                  placeholder="确认密码"
                   disabled={submitting}
                 />
               </div>
@@ -346,7 +299,7 @@ export function AccountLoginPage({
                     onClick={() => setRole("scrum_master")}
                     disabled={submitting}
                   >
-                    <CalendarCheck2 size={20} aria-hidden="true" />
+                    <CalendarCheck2 size={18} aria-hidden="true" />
                     <strong>Scrum Master</strong>
                     <span>创建并管理团队、绑定数据源令牌、配置映射与白板</span>
                   </button>
@@ -357,7 +310,7 @@ export function AccountLoginPage({
                     onClick={() => setRole("member")}
                     disabled={submitting}
                   >
-                    <UsersRound size={20} aria-hidden="true" />
+                    <UsersRound size={18} aria-hidden="true" />
                     <strong>团队成员</strong>
                     <span>查看团队计划与追溯检查；协作编辑规划白板</span>
                   </button>
@@ -365,32 +318,97 @@ export function AccountLoginPage({
               </div>
               <button
                 type="submit"
-                className="btn btn-primary btn-block"
+                className="btn btn-primary btn-block auth-submit"
                 data-testid="register-submit"
                 disabled={submitting}
               >
                 {submitting ? <Loader2 size={16} className="spin" aria-hidden="true" /> : null}
                 {submitting ? "正在注册…" : "注册并登录"}
               </button>
-              <div className="auth-links">
-                <button
-                  type="button"
-                  className="auth-link auth-link-btn"
-                  data-testid="goto-login"
-                  onClick={() => switchMode("login")}
-                >
-                  已有账号？去登录
-                </button>
-              </div>
             </form>
           )}
-        </div>
-        <footer className="login-panel-foot">
-          {ldapEnabled
-            ? "支持企业域账号登录 · 团队成员可通过分享链接免登录查看"
-            : "自助注册与登录 · 团队成员可通过分享链接免登录查看"}
-        </footer>
-      </section>
+
+          <div className="auth-card-links">
+            {mode === "login" ? (
+              <>
+                <button
+                  type="button"
+                  className="auth-inline-link"
+                  data-testid="goto-register"
+                  onClick={() => switchMode("register")}
+                >
+                  前往注册
+                </button>
+                <span className="auth-inline-sep" />
+                <span className="auth-inline-muted" title="由系统应急账号在「账号与令牌 → 用户管理」重置">
+                  忘记密码
+                </span>
+              </>
+            ) : (
+              <button
+                type="button"
+                className="auth-inline-link"
+                data-testid="goto-login"
+                onClick={() => switchMode("login")}
+              >
+                已有账号？去登录
+              </button>
+            )}
+          </div>
+
+          <div className="auth-alt">
+            <span className="auth-alt-line" />
+            <span>其他方式</span>
+            <span className="auth-alt-line" />
+          </div>
+          <div className="auth-alt-note">
+            {ldapEnabled
+              ? "企业 LDAP / AD 域账号可直接输入域账号密码登录；只查看团队计划与追溯检查无需注册，打开分享链接即可。"
+              : "团队成员无需注册即可通过分享链接查看团队计划与追溯检查；配置 LDAP / AD 后支持企业域账号登录。"}
+          </div>
+        </section>
+
+        <section className="auth-promo">
+          <div className="auth-promo-inner">
+            <div className="auth-promo-kicker">
+              <Sparkles size={13} aria-hidden="true" />
+              TEAM PLANNING · SHARED WORKSPACE
+            </div>
+            <h2>
+              让团队对齐计划，
+              <br />
+              在同一块<span>协作画布</span>上推进。
+            </h2>
+            <p>
+              创建或加入团队，实时协作编辑规划白板，自动校验 PingCode 需求排期与交付关系。
+              只查看内容的成员无需注册，打开分享链接即可。
+            </p>
+            <div className="auth-promo-features">
+              <div className="auth-promo-feature">
+                <span className="auth-promo-feature-icon"><UsersRound size={17} aria-hidden="true" /></span>
+                <div>
+                  <strong>实时多人协作</strong>
+                  <small>改动与鼠标指针即时同步，无需手动刷新</small>
+                </div>
+              </div>
+              <div className="auth-promo-feature">
+                <span className="auth-promo-feature-icon"><ShieldCheck size={17} aria-hidden="true" /></span>
+                <div>
+                  <strong>自动校验与留档</strong>
+                  <small>粘贴令牌自动探测权限与归属身份，留档最近校验时间</small>
+                </div>
+              </div>
+            </div>
+            <div className="auth-promo-illustration" aria-hidden="true">
+              <TraceIllustration />
+            </div>
+          </div>
+        </section>
+      </main>
+
+      <footer className="auth-footer">
+        <span>{ldapEnabled ? "支持企业域账号登录" : "自助注册与登录"} · 团队成员可通过分享链接免登录查看</span>
+      </footer>
     </div>
   );
 }

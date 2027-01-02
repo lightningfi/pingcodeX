@@ -1291,8 +1291,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     async def validate_token_credentials(
         base_url: str, token: str
-    ) -> list[dict[str, Any]]:
-        """Validate a PingCode PAT (catalog + permission probes) without a team."""
+    ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        """Validate a PingCode PAT (catalog + permission probes + owner identity).
+
+        PingCode Open API does not expose a token-introspection endpoint, so the
+        exact expiry date cannot be read programmatically; the live probes plus
+        the owner identity from ``/v2/myself`` are the authoritative signals of
+        whether the token is valid and what it can access.
+        """
 
         payload = {
             "token": token,
@@ -1303,7 +1309,25 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         }
         await fetch_catalog(payload)
         async with new_client(payload) as client:
-            return await probe_token_permissions(client)
+            checks = await probe_token_permissions(client)
+            identity: dict[str, Any] = {}
+            try:
+                me = await client.myself()
+                if isinstance(me, dict):
+                    identity = {
+                        "id": str(me.get("id") or ""),
+                        "name": str(me.get("name") or ""),
+                        "display_name": str(me.get("display_name") or ""),
+                        "email": str(me.get("email") or ""),
+                    }
+            except (AppError, UpstreamError):
+                identity = {}
+            return checks, identity
+
+    EXPIRY_NOTE = (
+        "PingCode Open API 不提供令牌自省，无法自动读取到期时间；"
+        "系统通过实时校验权限与归属身份确认令牌当前有效，最近校验时间见下方。"
+    )
 
     @app.get("/api/my/tokens")
     def list_my_tokens(
@@ -1311,6 +1335,36 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     ) -> dict[str, Any]:
         user_row = require_login_user(session)
         return {"tokens": [user_token_public(row) for row in db.list_user_tokens(user_row["id"])]}
+
+    @app.post("/api/my/tokens/probe")
+    async def probe_my_token(
+        body: TokenBind,
+        session: dict[str, Any] = Depends(current_session),
+    ) -> dict[str, Any]:
+        """Auto-check a pasted PAT: validity, confirmed permissions, owner identity.
+
+        No manual expiry input is needed; PingCode returns neither expiry nor
+        scopes via an introspection endpoint, so the app probes the endpoints it
+        actually relies on and reads ``/v2/myself`` for the owner.
+        """
+
+        require_login_user(session)
+        base_url = normalize_base_url(
+            str(session.get("base_url") or default_base_url())
+        )
+        token = body.token.strip()
+        if len(token) < 8:
+            raise AppError(422, "TOKEN_TOO_SHORT", "请输入有效的 PingCode 个人访问令牌。")
+        checks, identity = await validate_token_credentials(base_url, token)
+        return {
+            "ok": True,
+            "permissions": confirmed_permission_labels(checks),
+            "checks": checks,
+            "identity": identity,
+            "expires_at": "",
+            "expires_note": EXPIRY_NOTE,
+            "checked_at": time.time(),
+        }
 
     @app.post("/api/my/tokens")
     async def bind_my_token(
@@ -1324,7 +1378,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             str(session.get("base_url") or default_base_url())
         )
         token = body.token.strip()
-        checks = await validate_token_credentials(base_url, token)
+        checks, identity = await validate_token_credentials(base_url, token)
         labels = confirmed_permission_labels(checks)
         sealed = cipher.encrypt(
             json.dumps({"token": token, "base_url": base_url}, ensure_ascii=False)
@@ -1363,6 +1417,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "token": user_token_public(row),
             "synced_teams": synced_teams,
             "permission_checks": checks,
+            "identity": identity,
+            "expires_note": EXPIRY_NOTE,
         }
 
     @app.delete("/api/my/tokens/{token_id}")

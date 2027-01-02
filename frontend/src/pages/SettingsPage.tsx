@@ -196,7 +196,6 @@ export function SettingsPage({
   const [deliveryMode, setDeliveryMode] = useState<DeliveryMode>("relation");
   const [credentialOpen, setCredentialOpen] = useState(false);
   const [credentialToken, setCredentialToken] = useState("");
-  const [credentialExpires, setCredentialExpires] = useState("");
   const [credentialSaving, setCredentialSaving] = useState(false);
   const [credentialError, setCredentialError] = useState<string | null>(null);
   const [credentialSuccess, setCredentialSuccess] = useState<string | null>(null);
@@ -517,12 +516,11 @@ export function SettingsPage({
     setCredentialSuccess(null);
     let saved = false;
     try {
-      await api.updateTeamCredential(team.id, token, credentialExpires);
+      await api.updateTeamCredential(team.id, token);
       saved = true;
       await api.switchTeam(team.id);
       await onSessionRefresh();
       setCredentialToken("");
-      setCredentialExpires("");
       setCredentialSuccess(
         "当前团队的令牌已更新并通过目录读取验证，且已绑定到当前团队；之后也可用它登录进入该团队。其他团队不受影响。",
       );
@@ -571,7 +569,7 @@ export function SettingsPage({
         session.active_team.token_checked_at) ? (
         <div className="team-token-meta" data-testid="team-token-meta">
           <span>
-            令牌有效期：{session.active_team.token_expires_at || "未记录"}
+            令牌有效期：{session.active_team.token_expires_at || "由 PingCode 管理（接口不提供查询）"}
           </span>
           <span>
             已确认权限：
@@ -603,18 +601,9 @@ export function SettingsPage({
         placeholder="仅用于当前团队，保存后不回显"
         disabled={credentialSaving}
       />
-      <label htmlFor="team-credential-expires-input">令牌有效期（选填）</label>
-      <input
-        id="team-credential-expires-input"
-        data-testid="team-credential-expires-input"
-        type="date"
-        value={credentialExpires}
-        onChange={(event) => setCredentialExpires(event.target.value)}
-        disabled={credentialSaving}
-      />
       <p>
-        只替换当前团队的数据读取令牌，并立即验证目录读取权限、记录该令牌确认过的权限与有效期；
-        个人身份由当前会话确认，不会改变其他团队。PingCode 创建令牌时会显示有效期，建议一并记录。
+        只替换当前团队的数据读取令牌，并立即验证目录读取权限、自动记录该令牌确认过的权限与最近校验时间；
+        个人身份由当前会话确认，不会改变其他团队。PingCode Open API 不提供令牌有效期查询，无需手工填写。
       </p>
       {credentialError ? (
         <span

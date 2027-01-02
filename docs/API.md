@@ -707,3 +707,8 @@ Authorization: Bearer {access_token}
 
 - 运行依赖新增 `websockets==16.0`（uvicorn WebSocket 协议实现）；此前缺失导致 `WS /api/ws/whiteboard` 握手 404，是"必须手动刷新"的根因。离线 wheel 见 `vendor/wheels-win` 与 `vendor/wheels-linux`。
 - `WS /api/ws/whiteboard` 客户端可发送 `{"type":"pointer","pointer":{"x":..,"y":..,"tool":"pointer"|"laser"},"button":"down"|"up"}`；服务端校验坐标后广播 `{"type":"pointer","from","name","color","pointer","button"}`（排除发送者）。`elements` 与 `presence` 消息格式不变。
+
+### 1.6.8 令牌自动探测端点（2027-01-02）
+
+- `POST /api/my/tokens/probe {token}`：自动校验令牌（目录读取 + 权限探测 + `/v2/myself` 归属身份），返回 `{ok, permissions, checks, identity:{id,name,display_name,email}, expires_at:"", expires_note, checked_at}`；不落库；令牌长度不足返回 `422 VALIDATION_ERROR`，无效令牌返回上游错误码。
+- `POST /api/my/tokens` 响应新增 `identity` 与 `expires_note`；`token_expires_at` 变为可选且无需填写（PingCode 不提供到期时间查询）。

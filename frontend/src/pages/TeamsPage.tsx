@@ -61,7 +61,6 @@ export function TeamsPage({
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [teamToken, setTeamToken] = useState("");
-  const [tokenExpires, setTokenExpires] = useState("");
   const [myTokens, setMyTokens] = useState<MyToken[] | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -144,7 +143,6 @@ export function TeamsPage({
     setEditingId(null);
     setName("");
     setTeamToken("");
-    setTokenExpires("");
     setDescription("");
     setFormError(null);
   };
@@ -194,7 +192,6 @@ export function TeamsPage({
       // used automatically; pasting here is only a manual override.
       if (teamToken.trim()) {
         payload.token = teamToken.trim();
-        payload.token_expires_at = tokenExpires.trim();
       }
     }
     setSaving(true);
@@ -407,7 +404,7 @@ export function TeamsPage({
                     <label>数据源令牌</label>
                     {activeToken ? (
                       <div className="team-token-meta is-inline">
-                        <span>使用「我的令牌」中生效的令牌（有效期：{activeToken.expires_at || "未记录"}）</span>
+                        <span>使用「我的令牌」中生效的令牌（{activeToken.expires_at ? `有效期：${activeToken.expires_at}` : "自动校验权限"}）</span>
                         <span>
                           已确认权限：
                           {activeToken.permissions.length > 0
@@ -604,8 +601,7 @@ export function TeamsPage({
                       <div className="team-token-meta" data-testid={`team-token-meta-${team.id}`}>
                         <span>
                           令牌有效期：
-                          {team.token_expires_at || "未记录"}
-                          {team.token_expires_at ? "" : "（建议在创建/换令牌时填写）"}
+                          {team.token_expires_at || "由 PingCode 管理（接口不提供查询）"}
                         </span>
                         <span>
                           已确认权限：

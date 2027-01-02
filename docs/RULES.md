@@ -327,3 +327,9 @@ Traceboard 不复刻一套工作项模型，而是读取 PingCode 的产品管�
 - **鼠标指针协作**：`WS /api/ws/whiteboard` 新增 `pointer` 消息转发（`{type:"pointer", pointer:{x,y,tool}, button}` → 广播 `{...,from,name,color}`）；前端 `onPointerUpdate` 节流（45ms）发送，接收端维护 `collaborators` Map 并经 `Excalidraw.updateScene({collaborators})` 渲染他人光标与姓名；`presence` 变更清理离线光标；元素接收的 `remoteApplyingRef` 保护窗口延长至 120ms 以避免异步 `onChange` 把远程场景回环广播；元素广播节流 180→60ms；顶栏显示实时同步/重连状态。
 - **团队名称品牌**：`/team/:projectKey`、`/board/:projectKey`、`/whiteboard/:projectKey` 三个团队深链路由统一 `setBrandOverrideTeam(response.team)`，顶栏显示当前团队名；`AppShell` logo 点击改为回到当前深链团队的计划页或团队入口 `/teams`，不再跳全局 `/team` traceboard 视图。
 - **通用启动入口**：根路径 `/`（及 `/enter`、`/login`、`/register`）直接进入统一的「登录 / 注册」页（页签切换，注册可选 Scrum Master / 成员），已登录访问则进 `/teams`；移除 `RoleEntryPage` 角色选择页、`SetupPage` 旧令牌向导、demo 登录入口与顶栏「切换角色 / SM 登录」按钮；团队深链路由豁免 `mustChooseTeam` / `mustConfigure` / `memberLockedPath` 门控，成员可经 `/whiteboard/:projectKey` 进入白板协作（此前被重定向回 `/teams`）。
+
+## 16. 令牌自动探测（免手工有效期）+ 阿里云风格登录页（2027-01-02 实现口径）
+
+- **令牌自动探测**：`POST /api/my/tokens/probe {token}` 粘贴令牌即自动校验目录读取 + 8 类权限探测（`probe_token_permissions`）+ 读取 `/v2/myself` 归属身份，返回 `permissions`、`checks`、`identity`、`checked_at`、`expires_note`，不落库；`POST /api/my/tokens` 绑定同样返回 `identity` 与 `expires_note`。前端 `AccountPage` 在粘贴令牌后 450ms 防抖自动探测并展示「检测通过 / 归属身份 / 已确认权限 / 有效期说明」，探测通过前禁用绑定按钮。
+- **免手工有效期**：PingCode Open API 无令牌自省端点（实测 12 个候选路径全 404，官方文档确认 PAT 有效期仅创建时展示一次），无法自动读取精确到期日。故移除所有手工有效期日期框（`AccountPage` / `SettingsPage` / `TeamsPage`），改为自动校验权限与归属身份 + 记录 `checked_at`，有效期栏说明「由 PingCode 管理（接口不提供查询）」。后端 `token_expires_at` 字段保留兼容但不再要求填写。
+- **登录页布局重构（参考阿里云登录页）**：根路径统一登录入口改为 `.auth-layout`——顶部白色导航条（品牌 + 环境标签）+ 左侧白色登录卡片（下划线页签「密码登录 / 注册账号」、图标输入框、主色登录按钮、「前往注册 / 忘记密码」链接、「其他方式」分割线与说明）+ 右侧深绿渐变品牌宣传区（标语、特性卡、协作示意插画）；窄屏（≤980px）隐藏宣传区。保留全部既有 data-testid 与登录/注册逻辑。

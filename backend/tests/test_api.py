@@ -2754,3 +2754,54 @@ def test_ws_relays_pointer_and_elements_between_sessions(client, monkeypatch):
         scene = ws_peer.receive_json()
         assert scene["type"] == "elements"
         assert scene["elements"][0]["id"] == "live-card"
+
+
+def test_token_probe_auto_detects_permissions_and_identity(client, monkeypatch):
+    """Pasting a token auto-checks permissions + owner identity, no manual expiry."""
+
+    monkeypatch.setattr(main_module, "PingCodeClient", FakePingCodeClient)
+    login = client.post(
+        "/api/auth/register",
+        json={"username": "probe-sm", "password": "password-123", "role": "scrum_master"},
+    )
+    assert login.status_code == 200, login.text
+    headers = {"X-CSRF-Token": login.json()["csrf_token"]}
+
+    # Too-short token is rejected.
+    short = client.post("/api/my/tokens/probe", json={"token": "abc"}, headers=headers)
+    assert short.status_code == 422
+
+    # Auto-probe returns confirmed permissions, owner identity, and expiry note.
+    probed = client.post(
+        "/api/my/tokens/probe",
+        json={"token": FakePingCodeClient.valid_token},
+        headers=headers,
+    )
+    assert probed.status_code == 200, probed.text
+    body = probed.json()
+    assert body["ok"] is True
+    assert "项目读取" in body["permissions"]
+    assert "产品管理读取" in body["permissions"]
+    assert body["identity"]["name"] == "tester"
+    assert body["checked_at"] > 0
+    assert "PingCode" in body["expires_note"]
+    assert body["expires_at"] == ""
+
+    # Probing does NOT create a stored token.
+    assert client.get("/api/my/tokens").json()["tokens"] == []
+
+    # Invalid token fails the probe cleanly.
+    bad = client.post(
+        "/api/my/tokens/probe", json={"token": "wrong-token-123"}, headers=headers
+    )
+    assert bad.status_code in (401, 502, 403)
+
+    # Binding works without any expires field and returns identity + note.
+    bound = client.post(
+        "/api/my/tokens",
+        json={"token": FakePingCodeClient.valid_token},
+        headers=headers,
+    )
+    assert bound.status_code == 200, bound.text
+    assert bound.json()["identity"]["name"] == "tester"
+    assert "PingCode" in bound.json()["expires_note"]
