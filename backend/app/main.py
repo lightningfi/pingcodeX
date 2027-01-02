@@ -450,6 +450,30 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "只有创建该团队的 Scrum Master 可以修改该团队。",
             )
 
+    def team_has_settings(team: dict[str, Any]) -> bool:
+        return bool(db.workspace_meta(team["workspace_key"]).get("has_settings"))
+
+    def ensure_team_configured_for_viewer(
+        team: dict[str, Any] | None, payload: dict[str, Any]
+    ) -> None:
+        """A team with no configured data source is private to its owning SM.
+
+        Members, anonymous share-link viewers, and other Scrum Masters may not
+        reach any team data until the creator has configured the data source.
+        The owning SM (and platform admin) keep access so they can finish
+        configuration via /settings.
+        """
+
+        if team is None or team_has_settings(team):
+            return
+        if can_manage_team(team, payload):
+            return
+        raise AppError(
+            403,
+            "TEAM_NOT_CONFIGURED",
+            "该团队尚未完成数据源配置，暂不可访问，请联系创建该团队的 Scrum Master 完成配置。",
+        )
+
     def team_public(
         team: dict[str, Any], viewer: dict[str, Any] | None = None
     ) -> dict[str, Any]:
@@ -757,11 +781,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     merged["user_id"] = cookie["user_id"]
                     merged["auth_kind"] = cookie.get("auth_kind") or "user"
                     merged["role"] = cookie.get("role") or "member"
+                ensure_team_configured_for_viewer(team, merged)
                 return merged
             payload["_shared_viewer"] = True
+            ensure_team_configured_for_viewer(team, payload)
             return payload
         payload = optional_cookie_session(request)
         if payload is not None:
+            active = db.get_team(str(payload.get("active_team_id") or ""))
+            if active is not None:
+                ensure_team_configured_for_viewer(active, payload)
             return payload
         return shared_session()
 
@@ -1613,6 +1642,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         team = db.get_team(body.team_id)
         if team is None:
             raise AppError(404, "TEAM_NOT_FOUND", "团队不存在或已被删除。")
+        ensure_team_configured_for_viewer(team, session)
         db.set_user_team(user_row["id"], team["id"])
         payload = team_session_payload(team)
         payload["user"] = session.get("user")
@@ -1624,7 +1654,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/team-options")
     def team_options(session: dict[str, Any] = Depends(current_session)) -> dict[str, Any]:
-        """Public summary of all teams so a member can choose which one to join."""
+        """Public summary of configured teams so a member can choose which one to join."""
 
         ensure_legacy_team()
         return {
@@ -1637,15 +1667,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     "logo_updated_at": float(team.get("logo_updated_at") or 0),
                 }
                 for team in db.list_teams()
+                if team_has_settings(team)
             ]
         }
 
     @app.get("/api/teams/resolve")
-    def resolve_team(key: str = Query(min_length=1, max_length=120)) -> dict[str, Any]:
+    def resolve_team(
+        request: Request, key: str = Query(min_length=1, max_length=120)
+    ) -> dict[str, Any]:
         ensure_legacy_team()
         team = find_team_reference(key)
         if team is None:
             raise AppError(404, "TEAM_NOT_FOUND", "团队不存在或已被删除。")
+        cookie = optional_cookie_session(request)
+        payload = cookie if cookie is not None else {"_shared_viewer": True}
+        ensure_team_configured_for_viewer(team, payload)
         return {"team": team_public(team)}
 
     @app.post("/api/session/team")
@@ -2071,6 +2107,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         refresh: bool = False, session: dict[str, Any] = Depends(current_session)
     ) -> dict[str, Any]:
         workspace_key = session["workspace_key"]
+        ensure_team_configured_for_viewer(db.get_team_by_workspace(workspace_key), session)
         db.ensure_workspace(workspace_key)
         cached = db.get_catalog(workspace_key)
         cached_products = db.get_ship_products(workspace_key)
@@ -2986,11 +3023,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 team = find_team_reference(team_ref)
                 if team is None:
                     return None
-                return {
+                payload = {
                     "workspace_key": team["workspace_key"],
                     "token": "",
                     "_shared_viewer": True,
                 }
+                try:
+                    ensure_team_configured_for_viewer(team, payload)
+                except AppError:
+                    return None
+                return payload
             return None
         if kind == "personal":
             doc = db.get_whiteboard_doc(websocket.query_params.get("doc_id") or "")
@@ -3002,12 +3044,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             team = find_team_reference(team_ref)
             if team is None:
                 return None
-            return {
+            payload = {
                 **cookie_payload,
                 "workspace_key": team["workspace_key"],
                 "token": "",
             }
+            try:
+                ensure_team_configured_for_viewer(team, payload)
+            except AppError:
+                return None
+            return payload
         if cookie_payload.get("workspace_key"):
+            active = db.get_team(str(cookie_payload.get("active_team_id") or ""))
+            if active is not None:
+                try:
+                    ensure_team_configured_for_viewer(active, cookie_payload)
+                except AppError:
+                    return None
             return cookie_payload
         return None
 

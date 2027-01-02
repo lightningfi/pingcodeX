@@ -87,6 +87,22 @@ function BootScreen() {
   );
 }
 
+function TeamResolveError({ code, detail }: { code: string; detail: string }) {
+  const unconfigured = code === "TEAM_NOT_CONFIGURED";
+  return (
+    <div className="state-card error-state" role="alert">
+      <span className="eyebrow">{unconfigured ? "TEAM NOT READY" : "TEAM NOT FOUND"}</span>
+      <h2>{unconfigured ? "团队暂不可访问" : "未找到该团队"}</h2>
+      <p>
+        {detail ||
+          (unconfigured
+            ? "该团队尚未完成数据源配置，请联系创建该团队的 Scrum Master 完成配置后再访问。"
+            : "分享链接对应的团队不存在或已被删除，请向团队负责人确认链接。")}
+      </p>
+    </div>
+  );
+}
+
 function WorkspaceRoutes({
   session,
   onSessionRefresh,
@@ -348,6 +364,7 @@ function SharedReadonlyWhiteboardRoute({
   const { projectKey } = useParams();
   const [phase, setPhase] = useState<"loading" | "ready" | "missing">("loading");
   const [detail, setDetail] = useState("");
+  const [errorCode, setErrorCode] = useState("");
   useEffect(() => {
     let active = true;
     setPhase("loading");
@@ -365,6 +382,7 @@ function SharedReadonlyWhiteboardRoute({
         setTeamRequestContext(null);
         setBrandOverrideTeam(null);
         setPhase("missing");
+        setErrorCode(err instanceof ApiError ? err.code : "");
         setDetail(err instanceof ApiError ? errorMessage(err, "") : "");
       });
     return () => {
@@ -377,13 +395,7 @@ function SharedReadonlyWhiteboardRoute({
     return <div className="state-card">正在加载规划白板…</div>;
   }
   if (phase === "missing") {
-    return (
-      <div className="state-card error-state" role="alert">
-        <span className="eyebrow">TEAM NOT FOUND</span>
-        <h2>未找到该团队</h2>
-        <p>{detail || "分享链接对应的团队不存在或已被删除，请向团队负责人确认链接。"}</p>
-      </div>
-    );
+    return <TeamResolveError code={errorCode} detail={detail} />;
   }
   return (
     <Suspense fallback={<div className="state-card">正在加载规划白板…</div>}>
@@ -410,6 +422,7 @@ function WhiteboardTeamRoute({
   const { projectKey } = useParams();
   const [phase, setPhase] = useState<"loading" | "ready" | "missing">("loading");
   const [detail, setDetail] = useState("");
+  const [errorCode, setErrorCode] = useState("");
   useEffect(() => {
     let active = true;
     setPhase("loading");
@@ -427,6 +440,7 @@ function WhiteboardTeamRoute({
         setTeamRequestContext(null);
         setBrandOverrideTeam(null);
         setPhase("missing");
+        setErrorCode(err instanceof ApiError ? err.code : "");
         setDetail(err instanceof ApiError ? errorMessage(err, "") : "");
       });
     return () => {
@@ -439,13 +453,7 @@ function WhiteboardTeamRoute({
     return <div className="state-card">正在加载团队白板…</div>;
   }
   if (phase === "missing") {
-    return (
-      <div className="state-card error-state" role="alert">
-        <span className="eyebrow">TEAM NOT FOUND</span>
-        <h2>未找到该团队</h2>
-        <p>{detail || "分享链接对应的团队不存在或已被删除，请向团队负责人确认链接。"}</p>
-      </div>
-    );
+    return <TeamResolveError code={errorCode} detail={detail} />;
   }
   return (
     <Suspense
@@ -474,6 +482,7 @@ function SharedTeamPlanRoute({
   const { projectKey } = useParams();
   const [phase, setPhase] = useState<"loading" | "ready" | "missing">("loading");
   const [detail, setDetail] = useState("");
+  const [errorCode, setErrorCode] = useState("");
   useEffect(() => {
     let active = true;
     setPhase("loading");
@@ -491,6 +500,7 @@ function SharedTeamPlanRoute({
         setTeamRequestContext(null);
         setBrandOverrideTeam(null);
         setPhase("missing");
+        setErrorCode(err instanceof ApiError ? err.code : "");
         setDetail(err instanceof ApiError ? errorMessage(err, "") : "");
       });
     return () => {
@@ -503,14 +513,7 @@ function SharedTeamPlanRoute({
     return <div className="state-card">正在加载团队计划…</div>;
   }
   if (phase === "missing") {
-    return (
-      <div className="state-card error-state" role="alert">
-        <span className="state-icon" aria-hidden="true" />
-        <span className="eyebrow">TEAM NOT FOUND</span>
-        <h2>未找到该团队</h2>
-        <p>{detail || "分享链接对应的团队不存在或已被删除，请向团队负责人确认链接。"}</p>
-      </div>
-    );
+    return <TeamResolveError code={errorCode} detail={detail} />;
   }
   return (
     <TeamPlanPage

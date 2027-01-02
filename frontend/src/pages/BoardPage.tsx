@@ -719,7 +719,12 @@ export function BoardPage({
               <CircleAlert size={26} aria-hidden="true" />
             </span>
             <span className="eyebrow">COULD NOT LOAD</span>
-            <h2>计划看板加载失败</h2>
+            <h2>
+              {(loadError.code === "TEAM_NOT_CONFIGURED" ||
+                (loadError.code === "SETTINGS_REQUIRED" && readOnly))
+                ? "团队暂不可访问"
+                : "计划看板加载失败"}
+            </h2>
             <p>{loadError.message}</p>
             <div className="state-actions">
               {loadError.code === "SETTINGS_REQUIRED" && !readOnly ? (
@@ -731,7 +736,7 @@ export function BoardPage({
                   <RefreshCw size={16} aria-hidden="true" />
                   立即同步数据
                 </button>
-              ) : (
+              ) : loadError.code === "TEAM_NOT_CONFIGURED" || (loadError.code === "SETTINGS_REQUIRED" && readOnly) ? null : (
                 <button type="button" className="btn btn-primary" onClick={() => setReloadNonce((n) => n + 1)}>
                   重新加载
                 </button>

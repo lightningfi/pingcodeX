@@ -340,3 +340,10 @@ Traceboard 不复刻一套工作项模型，而是读取 PingCode 的产品管�
 - **成员单选团队**：`POST /api/my/team {team_id}`（仅 member）写入 `users.team_id` 并重建会话；`GET /api/team-options` 提供全部团队公开摘要供选择；`session_public` 增 `member_team_id`/`needs_team_selection`；member 无所属团队时前端强制进入 `/select-team`，禁止切换团队、创建团队与管理页。
 - **匿名只读白板**：`whiteboard_view_session` 允许 `_shared_viewer` 读取团队白板，`whiteboard_editor_session` 拒绝匿名写（`401 WHITEBOARD_LOGIN_REQUIRED`）；`WS /api/ws/whiteboard` 允许匿名经 `?team=` 加入房间接收广播，但忽略其 `elements`/`pointer` 发送；个人白板对匿名仍私有（`personal_doc_visible` 拒绝）。
 - **导航与入口**：顶部品牌处改为团队选择器（SM 可切换/创建团队、进入数据源令牌；member/匿名仅展示团队名）；导航按角色收紧——SM「团队计划/追溯检查/规划白板/配置数据源 + 登出」，member 与匿名「团队计划/追溯检查/规划白板」，匿名无登录/注册/登出展示；移除顶部「账号设置」「团队入口」常驻项，账号密码重置仅由登录页「忘记密码」展开指引。匿名团队分享深链（`/team|/board|/whiteboard/<团队名>`）不再依赖共享工作区配置即可打开。
+
+## 18. 未配置数据源的团队对非 owner 封闭（2027-01-02 实现口径）
+
+- **封闭规则**：`has_settings` 为假（尚未保存任务管理关系配置）的团队，仅其创建者 Scrum Master（`can_manage_team` 为真）与平台应急账号可访问；其他用户（普通成员、其他 SM、匿名分享链接访客）一律拒绝。owner 仍需能进入 `/settings` 完成数据源配置，故 `GET /api/catalog`、`PUT /api/settings`、`POST /api/sync` 保持对 owner 开放。
+- **后端门控**：新增 `team_has_settings` 与 `ensure_team_configured_for_viewer(team, payload)`，违规返回 `403 TEAM_NOT_CONFIGURED`（"该团队尚未完成数据源配置，暂不可访问，请联系创建该团队的 Scrum Master 完成配置。"）。覆盖入口：`viewer_session`（团队深链 `team_ref` 分支与 cookie 活动团队分支，影响 `/api/board`、`/api/links`、`/api/link-suggestions`、`/api/board/export.csv`、`/api/sync/status`、`whiteboard_view_session` 全部白板端点）、`GET /api/teams/resolve`、`GET /api/catalog`、`GET /api/team-options`（仅返回已配置团队）、`POST /api/my/team`（拒绝绑定未配置团队）、`WS /api/ws/whiteboard`（`ws_session_payload` 拒绝并关闭 4401）。`can_manage_team` 对 `_shared_viewer` 返回假，故匿名始终被拦截。
+- **前端表现**：`TeamPlanPage` / `BoardPage` 对 `TEAM_NOT_CONFIGURED`（以及非 owner 的 `SETTINGS_REQUIRED`）显示「团队暂不可访问」+ 后端说明，**不展示**「前往数据源设置」与「打开追溯检查」管理入口；owner 仍见「前往数据源设置」。`App.tsx` 团队深链解析失败时按 `TEAM_NOT_CONFIGURED` 展示「团队暂不可访问」而非「未找到该团队」。`SelectTeamPage` 空态文案改为「还没有已完成数据源配置的团队」。
+- **开放时机**：owner 保存数据源配置（`has_settings` 变真）后，`team-options` 立即可见、`select_my_team` 与匿名 `resolve`/白板/WS 自动恢复；若尚未同步，访问数据页得到 `409 SYNC_REQUIRED`（属正常待同步态，非封闭）。

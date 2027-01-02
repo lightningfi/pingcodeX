@@ -1716,6 +1716,7 @@ function TeamQuarterOverview({
 }
 
 export function TeamPlanPage({
+  session,
   onSessionExpired,
   dataRevision = 0,
   developerMode = false,
@@ -2127,21 +2128,26 @@ export function TeamPlanPage({
   }
 
   if (loadError || !board) {
+    const canManage = session.authenticated && session.can_manage;
+    const unconfigured =
+      loadError?.code === "SETTINGS_REQUIRED" || loadError?.code === "TEAM_NOT_CONFIGURED";
     return (
       <div data-testid="team-page" className="team-page">
         <div className="state-card error-state" role="alert">
           <span className="state-icon"><CircleAlert size={26} aria-hidden="true" /></span>
-          <h2>团队计划加载失败</h2>
+          <h2>{unconfigured && !canManage ? "团队暂不可访问" : "团队计划加载失败"}</h2>
           <p>{loadError?.message || "暂时无法读取团队计划。"}</p>
           <div className="state-actions">
-            {loadError?.code === "SETTINGS_REQUIRED" ? (
+            {unconfigured && canManage ? (
               <button type="button" className="btn btn-primary" onClick={() => navigate("/settings")}>前往数据源设置</button>
-            ) : loadError?.code === "SYNC_REQUIRED" ? (
+            ) : unconfigured ? null : loadError?.code === "SYNC_REQUIRED" && canManage ? (
               <button type="button" className="btn btn-primary" onClick={() => void handleSync()} disabled={syncing}>立即同步数据</button>
             ) : (
               <button type="button" className="btn btn-primary" onClick={() => setReloadNonce((value) => value + 1)}>重新加载</button>
             )}
-            <button type="button" className="btn btn-secondary" onClick={() => navigate("/board")}>打开追溯检查</button>
+            {!unconfigured ? (
+              <button type="button" className="btn btn-secondary" onClick={() => navigate("/board")}>打开追溯检查</button>
+            ) : null}
           </div>
         </div>
       </div>

@@ -295,7 +295,7 @@ Scrum Master 首次配置入口。请求体同 `POST /api/session`。首次调�
 | `view` | `quarter`（默认）\|`sprint` | 规划场景 |
 | `period` | 季度：`YYYY-Q1..Q4`；Sprint：`sprint:YYYY-MM-DD:YYYY-MM-DD` | 省略时：季度按准备规则选当前季度或下一季度（见下）；Sprint 选 active → upcoming → closed 的窗口 |
 
-- 未配置：`409 SETTINGS_REQUIRED`；已保存配置但尚未成功同步：`409 SYNC_REQUIRED`。
+- 未配置数据源的团队：非 owner（普通成员、其他 SM、匿名分享视图）访问返回 `403 TEAM_NOT_CONFIGURED`（含 `/api/board`、`/api/whiteboard*`、`/api/teams/resolve`、`/api/catalog`、`/api/team-options` 过滤、`/api/my/team`、`WS /api/ws/whiteboard` 4401）；仅团队创建者 SM 与平台应急账号可进入 `/settings` 完成配置。owner 访问未配置团队得 `409 SETTINGS_REQUIRED`；已保存配置但尚未成功同步：`409 SYNC_REQUIRED`。
 - 参数非法：`400 INVALID_VIEW` / `INVALID_PERIOD`；Sprint 周期已不在缓存：`400 PERIOD_NOT_FOUND`。
 - 季度默认规则：当前季度结束日距 `today` 不超过 30 天（含）时默认下一季度，否则当前季度；例如 2026-12-01 至 2026-12-31 默认 2027-Q1。演示工作区例外，始终按当前季度展示样例数据。显式传入 `period` 可随时覆盖。
 - 响应顶层：

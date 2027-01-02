@@ -72,7 +72,7 @@ export function SelectTeamPage({ session, onAuthenticated }: SelectTeamPageProps
           </div>
         ) : teams.length === 0 ? (
           <div className="select-team-empty">
-            当前还没有任何团队，请联系 Scrum Master 创建团队后再选择。
+            当前还没有已完成数据源配置的团队，请联系 Scrum Master 创建并配置团队后再选择。
           </div>
         ) : (
           <div className="select-team-list">

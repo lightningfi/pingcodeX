@@ -151,6 +151,18 @@ class FakePingCodeClient:
         raise AssertionError(f"Unexpected get_all path: {path}")
 
 
+def configure_team_settings(client, headers):
+    """Save the data-source mapping so a team is open to members and share links."""
+
+    response = client.put(
+        "/api/settings",
+        json=FakePingCodeClient.payload["settings"],
+        headers=headers,
+    )
+    assert response.status_code == 200, response.text
+    return response
+
+
 def test_unauthenticated_session_and_protected_endpoints(client):
     session = client.get("/api/session")
     assert session.status_code == 200
@@ -1717,6 +1729,7 @@ def test_anonymous_team_viewer_can_read_and_edit_team_whiteboard(
     assert setup.status_code == 200, setup.text
     team_id = setup.json()["active_team"]["id"]
     headers = {"X-CSRF-Token": setup.json()["csrf_token"]}
+    configure_team_settings(client, headers)
     saved = client.put(
         "/api/whiteboard",
         json={"title": "团队白板", "scene": scene("owner-card"), "base_version": 0},
@@ -1783,6 +1796,7 @@ def test_whiteboard_boards_by_quarter_and_personal_boards(client, monkeypatch):
     assert setup.status_code == 200, setup.text
     headers = {"X-CSRF-Token": setup.json()["csrf_token"]}
     team_id = setup.json()["active_team"]["id"]
+    configure_team_settings(client, headers)
 
     # No board yet; the default quarter follows the board default rule (2027-Q1).
     listing = client.get("/api/whiteboards").json()
@@ -1898,6 +1912,7 @@ def test_whiteboard_realtime_ws_presence_and_element_relay(app, client, monkeypa
     assert setup.status_code == 200, setup.text
     headers = {"X-CSRF-Token": setup.json()["csrf_token"]}
     team_id = setup.json()["active_team"]["id"]
+    configure_team_settings(client, headers)
 
     with client.websocket_connect("/api/ws/whiteboard?kind=team&quarter=2026-Q4&client=c1") as ws1:
         first = ws1.receive_json()
@@ -2013,11 +2028,12 @@ def test_owner_switching_to_team_with_expired_credential_falls_back_and_heals(cl
     stored = _json.loads(cipher.decrypt(team["sealed_token"]))
     assert stored["token"] == FakePingCodeClient.valid_token
 
-    # Anonymous viewers can still resolve the team without a token error.
+    # Anonymous viewers hit the configuration gate (not a token error) while
+    # the team has no configured data source.
     assert client.delete("/api/session", headers=new_headers).status_code == 200
     anonymous = client.get("/api/board", headers={"X-Team-Key": team_id})
-    assert anonymous.status_code == 409
-    assert anonymous.json()["error"]["code"] == "SETTINGS_REQUIRED"
+    assert anonymous.status_code == 403
+    assert anonymous.json()["error"]["code"] == "TEAM_NOT_CONFIGURED"
 
 
 def test_local_admin_account_login_and_team_data_source_setup(client, monkeypatch):
@@ -2246,6 +2262,7 @@ def test_team_token_meta_recorded_and_hidden_from_shared_viewers(client, monkeyp
     assert "产品管理 · 需求关联读取" not in perms
 
     # Shared viewers / anonymous requests never receive token metadata.
+    configure_team_settings(client, headers)
     assert client.delete("/api/session", headers=headers).status_code == 200
     resolved = client.get(f"/api/teams/resolve?key={team_id}")
     assert resolved.status_code == 200, resolved.text
@@ -2298,6 +2315,8 @@ def test_registration_roles_and_member_restrictions(client, monkeypatch):
     team = created.json()["active_team"]
     assert team["token_expires_at"] == "2027-12-31"
     sm_headers = {"X-CSRF-Token": created.json()["csrf_token"]}
+    assert client.get("/api/catalog?refresh=true").status_code == 200
+    configure_team_settings(client, sm_headers)
 
     # Member registration: cannot create teams, but can edit team whiteboards.
     member = client.post(
@@ -2404,6 +2423,7 @@ def test_whiteboard_lock_freezes_everyone_until_unlock(client, monkeypatch):
     assert setup.status_code == 200, setup.text
     team_id = setup.json()["active_team"]["id"]
     sm_headers = {"X-CSRF-Token": setup.json()["csrf_token"]}
+    configure_team_settings(client, sm_headers)
 
     scene = {"type": "excalidraw", "version": 2, "elements": [], "appState": {}, "files": {}}
     saved = client.put(
@@ -2609,6 +2629,7 @@ def test_ws_realtime_allows_member_and_cross_team_sessions(app, client, monkeypa
     assert setup.status_code == 200, setup.text
     team_id = setup.json()["active_team"]["id"]
     sm_headers = {"X-CSRF-Token": setup.json()["csrf_token"]}
+    configure_team_settings(client, sm_headers)
     saved = client.put(
         "/api/whiteboard",
         json={
@@ -2685,6 +2706,7 @@ def test_ws_relays_pointer_and_elements_between_sessions(client, monkeypatch):
     assert setup.status_code == 200, setup.text
     team_id = setup.json()["active_team"]["id"]
     sm_headers = {"X-CSRF-Token": setup.json()["csrf_token"]}
+    configure_team_settings(client, sm_headers)
     assert client.put(
         "/api/whiteboard",
         json={
@@ -2806,9 +2828,14 @@ def test_member_selects_single_team_and_has_isolated_context(client, monkeypatch
     assert sm1.status_code == 200, sm1.text
     h1 = {"X-CSRF-Token": sm1.json()["csrf_token"]}
     client.post("/api/my/tokens", json={"token": FakePingCodeClient.valid_token}, headers=h1)
-    t1 = client.post(
+    created_t1 = client.post(
         "/api/teams", json={"name": "SM1 团队", "description": ""}, headers=h1
-    ).json()["active_team"]
+    )
+    assert created_t1.status_code == 200, created_t1.text
+    t1 = created_t1.json()["active_team"]
+    h1 = {"X-CSRF-Token": created_t1.json()["csrf_token"]}
+    assert client.get("/api/catalog?refresh=true").status_code == 200
+    configure_team_settings(client, h1)
     h1 = {"X-CSRF-Token": client.post("/api/session", json={"token": FakePingCodeClient.valid_token, "base_url": base_url}).json()["csrf_token"]}
 
     sm2_client = StarletteTestClient(client.app)
@@ -2871,3 +2898,97 @@ def test_member_selects_single_team_and_has_isolated_context(client, monkeypatch
     assert mem_client.post(
         "/api/teams", json={"name": "成员建的团队", "description": ""}, headers=mh
     ).status_code == 403
+
+
+def test_unconfigured_team_is_private_to_owner_and_opens_after_setup(client, monkeypatch):
+    """An unconfigured team is accessible only to its owning SM; others are blocked.
+
+    Once the owner saves the data-source mapping, members can join and anonymous
+    share links / realtime rooms become readable again.
+    """
+
+    from starlette.testclient import TestClient as StarletteTestClient
+
+    monkeypatch.setattr(main_module, "PingCodeClient", FakePingCodeClient)
+    base_url = "https://pingcode.corp.test"
+
+    sm = client.post(
+        "/api/auth/register",
+        json={"username": "cfg-sm", "password": "password-123", "role": "scrum_master"},
+    )
+    assert sm.status_code == 200, sm.text
+    sm_headers = {"X-CSRF-Token": sm.json()["csrf_token"]}
+    assert client.post(
+        "/api/my/tokens",
+        json={"token": FakePingCodeClient.valid_token},
+        headers=sm_headers,
+    ).status_code == 200
+    created = client.post(
+        "/api/teams", json={"name": "待配置团队", "description": ""}, headers=sm_headers
+    )
+    assert created.status_code == 200, created.text
+    team = created.json()["active_team"]
+    assert team["has_settings"] is False
+    sm_headers = {"X-CSRF-Token": created.json()["csrf_token"]}
+    team_id = team["id"]
+
+    # Owner can still reach the catalog and settings to configure the data source.
+    assert client.get("/api/catalog?refresh=true").status_code == 200
+    assert client.get(f"/api/teams/resolve?key={team_id}").status_code == 200
+    assert client.get("/api/board").status_code == 409  # SETTINGS_REQUIRED for owner
+
+    # Anonymous visitors cannot resolve, read the board/whiteboard, or join the
+    # realtime room while the data source is unconfigured.
+    anon = StarletteTestClient(client.app)
+    assert anon.get(f"/api/teams/resolve?key={team_id}").status_code == 403
+    board = anon.get("/api/board", headers={"X-Team-Key": team_id})
+    assert board.status_code == 403
+    assert board.json()["error"]["code"] == "TEAM_NOT_CONFIGURED"
+    wb = anon.get("/api/whiteboard", headers={"X-Team-Key": team_id})
+    assert wb.status_code == 403
+    assert wb.json()["error"]["code"] == "TEAM_NOT_CONFIGURED"
+    with pytest.raises(Exception):
+        with anon.websocket_connect(
+            f"/api/ws/whiteboard?kind=team&quarter=2027-Q1&client=anon&team={team_id}"
+        ):
+            pass
+
+    # Members cannot see the unconfigured team in options nor bind to it.
+    mem = StarletteTestClient(client.app)
+    reg = mem.post(
+        "/api/auth/register",
+        json={"username": "cfg-member", "password": "password-123", "role": "member"},
+    )
+    assert reg.status_code == 200, reg.text
+    mh = {"X-CSRF-Token": reg.json()["csrf_token"]}
+    options = mem.get("/api/team-options", headers=mh).json()["teams"]
+    assert all(option["id"] != team_id for option in options)
+    rejected = mem.post("/api/my/team", json={"team_id": team_id}, headers=mh)
+    assert rejected.status_code == 403
+    assert rejected.json()["error"]["code"] == "TEAM_NOT_CONFIGURED"
+    denied = mem.get("/api/board", headers={**mh, "X-Team-Key": team_id})
+    assert denied.status_code == 403
+    assert denied.json()["error"]["code"] == "TEAM_NOT_CONFIGURED"
+
+    # A second SM cannot switch into this team either.
+    other = StarletteTestClient(client.app)
+    other_sm = other.post(
+        "/api/auth/register",
+        json={"username": "cfg-sm2", "password": "password-123", "role": "scrum_master"},
+    )
+    oh = {"X-CSRF-Token": other_sm.json()["csrf_token"]}
+    assert other.post("/api/session/team", json={"team_id": team_id}, headers=oh).status_code == 403
+
+    # Owner saves the data-source mapping -> team becomes open to everyone.
+    configure_team_settings(client, sm_headers)
+    assert anon.get(f"/api/teams/resolve?key={team_id}").status_code == 200
+    assert anon.get("/api/board", headers={"X-Team-Key": team_id}).status_code == 409
+    assert anon.get("/api/board", headers={"X-Team-Key": team_id}).json()["error"]["code"] == "SYNC_REQUIRED"
+    options = mem.get("/api/team-options", headers=mh).json()["teams"]
+    assert any(option["id"] == team_id for option in options)
+    picked = mem.post("/api/my/team", json={"team_id": team_id}, headers=mh)
+    assert picked.status_code == 200, picked.text
+    with anon.websocket_connect(
+        f"/api/ws/whiteboard?kind=team&quarter=2027-Q1&client=anon2&team={team_id}"
+    ) as ws:
+        assert ws.receive_json()["type"] == "presence"
