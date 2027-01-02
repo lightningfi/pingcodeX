@@ -781,7 +781,7 @@ export function BoardPage({
             <button type="button" className="btn btn-primary" onClick={() => navigate("/board")}>
               查看全部追溯树
             </button>
-            <button type="button" className="btn btn-secondary" onClick={() => navigate("/enter")}>
+            <button type="button" className="btn btn-secondary" onClick={() => navigate("/")}>
               返回角色入口
             </button>
           </div>
@@ -1446,7 +1446,7 @@ export function BoardPage({
               查看全部追溯树
             </button>
             {readOnly ? (
-              <button type="button" className="btn btn-secondary" onClick={() => navigate("/setup?reauth=1")}>
+              <button type="button" className="btn btn-secondary" onClick={() => navigate("/")}>
                 Scrum Master 登录
               </button>
             ) : (

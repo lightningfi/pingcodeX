@@ -702,3 +702,8 @@ Authorization: Bearer {access_token}
 - `GET /api/session` 新增 `role`（`member`/`scrum_master`）与 `is_platform_admin`。
 - `POST /api/teams`：成员角色 `403 TEAM_CREATE_FORBIDDEN`；未带 `token` 时自动使用操作者生效令牌（无生效令牌且非旧 PAT 会话 → `422 TEAM_TOKEN_REQUIRED`）。
 - PingCode PAT 登录（`POST /api/setup/connect`、`POST /api/session`）后端保留兼容，前端入口已下线。
+
+### 1.6.7 实时协作依赖与指针消息（2027-01-02）
+
+- 运行依赖新增 `websockets==16.0`（uvicorn WebSocket 协议实现）；此前缺失导致 `WS /api/ws/whiteboard` 握手 404，是"必须手动刷新"的根因。离线 wheel 见 `vendor/wheels-win` 与 `vendor/wheels-linux`。
+- `WS /api/ws/whiteboard` 客户端可发送 `{"type":"pointer","pointer":{"x":..,"y":..,"tool":"pointer"|"laser"},"button":"down"|"up"}`；服务端校验坐标后广播 `{"type":"pointer","from","name","color","pointer","button"}`（排除发送者）。`elements` 与 `presence` 消息格式不变。

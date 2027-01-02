@@ -18,6 +18,7 @@ import {
 } from "@excalidraw/excalidraw";
 import "@excalidraw/excalidraw/index.css";
 import type {
+  Collaborator,
   ExcalidrawImperativeAPI,
   ExcalidrawInitialDataState,
 } from "@excalidraw/excalidraw/types";
@@ -720,6 +721,15 @@ interface ActiveDoc {
   title: string;
 }
 
+const COLLABORATOR_PALETTE: { background: string; stroke: string }[] = [
+  { background: "#e8f5ee", stroke: "#2f7560" },
+  { background: "#fdeee4", stroke: "#c06b34" },
+  { background: "#e8effb", stroke: "#3860ad" },
+  { background: "#f6eafb", stroke: "#8a4ba8" },
+  { background: "#fdf3d9", stroke: "#a67c1e" },
+  { background: "#fbe8ec", stroke: "#b54a64" },
+];
+
 export default function WhiteboardPage({
   session,
   onSessionExpired,
@@ -753,8 +763,14 @@ export default function WhiteboardPage({
   const [onlineMembers, setOnlineMembers] = useState<
     { id: string; name: string; color: number }[]
   >([]);
+  const [wsStatus, setWsStatus] = useState<"connecting" | "connected" | "reconnecting">(
+    "connecting",
+  );
+  const collaboratorsRef = useRef<Map<string, Collaborator>>(new Map());
+  const pointerSendRef = useRef(0);
   const wsRef = useRef<WebSocket | null>(null);
   const wsSendTimerRef = useRef<number | null>(null);
+  const remoteApplyingTimerRef = useRef<number | null>(null);
   const remoteApplyingRef = useRef(false);
   const [meta, setMeta] = useState<{
     version: number;
@@ -785,7 +801,8 @@ export default function WhiteboardPage({
       params.set("kind", "team");
       if (activeDoc.quarter) params.set("quarter", activeDoc.quarter);
     }
-    const teamKey = getTeamRequestContext();
+    const teamKey =
+      getTeamRequestContext() || (session.active_team ? session.active_team.id : "");
     if (teamKey) params.set("team", teamKey);
     let stopped = false;
     let retryTimer: number | null = null;
@@ -800,6 +817,9 @@ export default function WhiteboardPage({
         return;
       }
       wsRef.current = socket;
+      socket.onopen = () => {
+        setWsStatus("connected");
+      };
       socket.onmessage = (event) => {
         let data: unknown;
         try {
@@ -810,21 +830,55 @@ export default function WhiteboardPage({
         if (!data || typeof data !== "object") return;
         const message = data as Record<string, unknown>;
         if (message.type === "presence" && Array.isArray(message.clients)) {
-          setOnlineMembers(message.clients as { id: string; name: string; color: number }[]);
+          const clients = message.clients as { id: string; name: string; color: number }[];
+          setOnlineMembers(clients);
+          // Drop cursors of collaborators who left the room.
+          const activeIds = new Set(clients.map((item) => item.id));
+          let removed = false;
+          for (const id of collaboratorsRef.current.keys()) {
+            if (!activeIds.has(id)) {
+              collaboratorsRef.current.delete(id);
+              removed = true;
+            }
+          }
+          if (removed) {
+            apiRef.current?.updateScene({
+              collaborators: new Map(collaboratorsRef.current) as never,
+            });
+          }
+          return;
+        }
+        if (message.type === "pointer" && typeof message.from === "string" && message.pointer) {
+          const pointer = message.pointer as { x: number; y: number; tool: "pointer" | "laser" };
+          if (typeof pointer.x !== "number" || typeof pointer.y !== "number") return;
+          const tone = COLLABORATOR_PALETTE[(Number(message.color) || 0) % COLLABORATOR_PALETTE.length];
+          collaboratorsRef.current.set(message.from, {
+            pointer: { x: pointer.x, y: pointer.y, tool: pointer.tool === "laser" ? "laser" : "pointer" },
+            button: message.button === "down" ? "down" : "up",
+            username: typeof message.name === "string" ? message.name : "协作者",
+            color: tone,
+          });
+          apiRef.current?.updateScene({
+            collaborators: new Map(collaboratorsRef.current) as never,
+          });
           return;
         }
         if (message.type === "elements" && Array.isArray(message.elements)) {
           const instance = apiRef.current;
           if (!instance) return;
           remoteApplyingRef.current = true;
+          if (remoteApplyingTimerRef.current) window.clearTimeout(remoteApplyingTimerRef.current);
           try {
             instance.updateScene({ elements: message.elements as ExcalidrawElement[] });
           } catch {
             remoteApplyingRef.current = false;
           }
-          window.setTimeout(() => {
+          // Keep the guard active across Excalidraw's async onChange so a
+          // remote scene is never echoed back as a local edit/save.
+          remoteApplyingTimerRef.current = window.setTimeout(() => {
             remoteApplyingRef.current = false;
-          }, 0);
+            remoteApplyingTimerRef.current = null;
+          }, 120);
           return;
         }
         if (message.type === "lock") {
@@ -854,7 +908,10 @@ export default function WhiteboardPage({
       };
       socket.onclose = () => {
         if (wsRef.current === socket) wsRef.current = null;
-        if (!stopped) retryTimer = window.setTimeout(connect, 2500);
+        setWsStatus("reconnecting");
+        collaboratorsRef.current.clear();
+        apiRef.current?.updateScene({ collaborators: new Map() });
+        if (!stopped) retryTimer = window.setTimeout(connect, 1500);
       };
       socket.onerror = () => {
         try {
@@ -880,6 +937,12 @@ export default function WhiteboardPage({
         // ignore
       }
       setOnlineMembers([]);
+      setWsStatus("connecting");
+      collaboratorsRef.current.clear();
+      if (remoteApplyingTimerRef.current) {
+        window.clearTimeout(remoteApplyingTimerRef.current);
+        remoteApplyingTimerRef.current = null;
+      }
     };
   }, [activeDoc, clientId]);
 
@@ -1327,8 +1390,27 @@ export default function WhiteboardPage({
           // ignore transient send errors
         }
       }
-    }, 180);
+    }, 60);
   }, []);
+
+  const broadcastPointer = useCallback(
+    (payload: {
+      pointer: { x: number; y: number; tool: "pointer" | "laser" };
+      button: "down" | "up";
+    }) => {
+      const socket = wsRef.current;
+      if (!socket || socket.readyState !== WebSocket.OPEN) return;
+      const now = Date.now();
+      if (now - pointerSendRef.current < 45) return;
+      pointerSendRef.current = now;
+      try {
+        socket.send(JSON.stringify({ type: "pointer", ...payload }));
+      } catch {
+        // ignore transient send errors
+      }
+    },
+    [],
+  );
 
   const handleExcalidrawChange = useCallback(
     (
@@ -1983,11 +2065,19 @@ export default function WhiteboardPage({
               ? `团队共享白板 · ${teamQuarter}${teamQuarter === boardList?.current_quarter ? " · 当前季度" : ""}`
               : "正在查看个人白板"}
           </span>
+          <span
+            className={cn("wb-conn", `is-${wsStatus}`)}
+            data-testid="whiteboard-connection-status"
+            title={wsStatus === "connected" ? "实时协作已连接" : "正在连接实时协作，稍后自动重连"}
+          >
+            <span className="wb-conn-dot" />
+            {wsStatus === "connected" ? "实时同步" : "重连中"}
+          </span>
           {onlineMembers.length > 0 ? (
             <span
               className="wb-online"
               data-testid="whiteboard-online-members"
-              title="当前在线成员（多人实时同步）"
+              title="当前在线成员（多人实时同步，含鼠标指针）"
             >
               {onlineMembers.map((member) => (
                 <span
@@ -2282,7 +2372,7 @@ export default function WhiteboardPage({
               {saveLabel}
             </span>
             <span className="whiteboard-shared-note">
-              共享保存 · 非实时协作
+              多人实时同步 · 自动保存
             </span>
           </div>
           <div
@@ -2302,6 +2392,8 @@ export default function WhiteboardPage({
                 }}
                 initialData={editorScene}
                 onChange={handleExcalidrawChange}
+                onPointerUpdate={broadcastPointer}
+                isCollaborating={wsStatus === "connected"}
                 viewModeEnabled={docLock.locked}
                 theme="light"
                 name={title || "Scrum 规划白板"}

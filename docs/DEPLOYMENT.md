@@ -297,3 +297,8 @@ python -m pip download --only-binary=:all: --no-deps \
 - **自助注册**：首页「注册」创建账号并选择角色（Scrum Master / 成员），注册即用；登录/注册接口按来源 IP 限速。
 - **PingCode 令牌登录入口已下线**：升级后首次启动会把历史 PAT 建立的团队所有者迁移为本地密码账号，随机初始密码追加写入 `data/legacy-account-passwords.txt`（请通知本人登录后立即修改）。
 - **令牌库**：Scrum Master 在「账号与令牌」绑定令牌（记录有效期与权限探测）；更新令牌会同步替换所有引用它的团队凭据，无需逐团队更新。
+
+### 实时协作依赖（2027-01-02 起，重要）
+
+- **必须安装 `websockets`**：`uvicorn>=0.30` 不再默认包含 WebSocket 协议实现，`requirements.txt` / `requirements.lock` 已固定 `websockets==16.0`，离线 wheel 在 `vendor/wheels-win` 与 `vendor/wheels-linux`。若升级后白板"必须手动刷新、看不到协作者鼠标"，先确认后端日志无 `No supported WebSocket library detected`；对现存 venv 执行 `pip install --no-index --find-links vendor/wheels-win websockets==16.0`（Linux 用 wheels-linux）后重启后端。
+- **启动入口**：根路径 `/` 直接是登录页，页签内可注册（Scrum Master / 成员）；不再有角色选择页、PingCode 令牌向导与 demo 入口。

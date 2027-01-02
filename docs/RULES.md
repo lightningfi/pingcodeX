@@ -320,3 +320,10 @@ Traceboard 不复刻一套工作项模型，而是读取 PingCode 的产品管�
 - **账号自助与应急兜底**：`PUT /api/my/profile`（显示名）、`PUT /api/my/password`（旧密码校验）。应急账号专属：`GET /api/admin/users`、`PUT /api/admin/users/{id}`（role/status）、`POST /api/admin/users/{id}/password-reset`（返回一次性新密码）、`POST /api/admin/teams/{id}/takeover`（应急账号成为团队 owner 并升级为 SM），非管理员 `403 ADMIN_REQUIRED`。
 - **成员视图**：成员登录后导航仅「团队入口 + 账号设置」；团队页展示全部团队的只读入口卡（团队计划 `/team/<名>`、追溯检查 `/board/<名>`、规划白板 `/whiteboard/<名>`），无创建/编辑/删除/分享按钮。`viewer_session` 对任何带 cookie 的请求合并用户身份（成员在团队上下文中可协作白板）；匿名仍为 `_shared_viewer`。
 - **旧账号迁移**：启动时 `migrate_legacy_pingcode_owners`：拥有团队的 `source=pingcode` 用户若无本地密码，生成随机密码写入 `<data_dir>/legacy-account-passwords.txt`（同应急管理员机制）；未拥有团队的旧 PingCode 用户不迁移。
+
+## 15. 实时协作根因修复（websockets 依赖）+ 鼠标指针 + 通用启动入口（2027-01-02 实现口径）
+
+- **根因（关键）**：`uvicorn==0.58.0` 未附带 WebSocket 协议实现，`requirements.txt` / `requirements.lock` 从未声明 `websockets` 或 `wsproto`，导致 uvicorn 对所有 `WebSocket /api/ws/whiteboard` 升级请求返回 **404（`Unsupported upgrade request`）**；单测走 Starlette ASGI 不经 uvicorn 协议升级，因此一直全绿，但真实浏览器 WS 完全连不上，只能靠 REST 自动保存 + 手动刷新。修复：`requirements.txt` 与 `requirements.lock` 增加 `websockets==16.0`，`vendor/wheels-win` 与 `vendor/wheels-linux` 各补离线 wheel 并更新 `SHA256SUMS.txt`；`Dockerfile` / `Dockerfile.offline` 装 lock 即自动具备 WS 能力。
+- **鼠标指针协作**：`WS /api/ws/whiteboard` 新增 `pointer` 消息转发（`{type:"pointer", pointer:{x,y,tool}, button}` → 广播 `{...,from,name,color}`）；前端 `onPointerUpdate` 节流（45ms）发送，接收端维护 `collaborators` Map 并经 `Excalidraw.updateScene({collaborators})` 渲染他人光标与姓名；`presence` 变更清理离线光标；元素接收的 `remoteApplyingRef` 保护窗口延长至 120ms 以避免异步 `onChange` 把远程场景回环广播；元素广播节流 180→60ms；顶栏显示实时同步/重连状态。
+- **团队名称品牌**：`/team/:projectKey`、`/board/:projectKey`、`/whiteboard/:projectKey` 三个团队深链路由统一 `setBrandOverrideTeam(response.team)`，顶栏显示当前团队名；`AppShell` logo 点击改为回到当前深链团队的计划页或团队入口 `/teams`，不再跳全局 `/team` traceboard 视图。
+- **通用启动入口**：根路径 `/`（及 `/enter`、`/login`、`/register`）直接进入统一的「登录 / 注册」页（页签切换，注册可选 Scrum Master / 成员），已登录访问则进 `/teams`；移除 `RoleEntryPage` 角色选择页、`SetupPage` 旧令牌向导、demo 登录入口与顶栏「切换角色 / SM 登录」按钮；团队深链路由豁免 `mustChooseTeam` / `mustConfigure` / `memberLockedPath` 门控，成员可经 `/whiteboard/:projectKey` 进入白板协作（此前被重定向回 `/teams`）。

@@ -2686,3 +2686,71 @@ def test_ws_realtime_allows_member_and_cross_team_sessions(app, client, monkeypa
         assert got1["elements"][0]["id"] == "relay-card"
         assert got2["type"] == "elements" and got2["from"] == "sm1"
         assert got2["elements"][0]["id"] == "relay-card"
+
+
+def test_ws_relays_pointer_and_elements_between_sessions(client, monkeypatch):
+    """Live cursors and element snapshots reach peers in the same room."""
+
+    from starlette.testclient import TestClient as StarletteTestClient
+
+    monkeypatch.setattr(main_module, "PingCodeClient", FakePingCodeClient)
+    base_url = "https://pingcode.corp.test"
+    setup = client.post(
+        "/api/setup/connect",
+        json={"token": FakePingCodeClient.valid_token, "base_url": base_url},
+    )
+    assert setup.status_code == 200, setup.text
+    team_id = setup.json()["active_team"]["id"]
+    sm_headers = {"X-CSRF-Token": setup.json()["csrf_token"]}
+    assert client.put(
+        "/api/whiteboard",
+        json={
+            "title": "光标板",
+            "scene": {"type": "excalidraw", "version": 2, "elements": [], "appState": {}, "files": {}},
+            "base_version": 0,
+            "quarter": "2026-Q4",
+        },
+        headers=sm_headers,
+    ).status_code == 200
+
+    member_client = StarletteTestClient(client.app)
+    member = member_client.post(
+        "/api/auth/register",
+        json={"username": "pointer-member", "password": "password-123", "role": "member"},
+    )
+    assert member.status_code == 200, member.text
+
+    with client.websocket_connect(
+        "/api/ws/whiteboard?kind=team&quarter=2026-Q4&client=sm1"
+    ) as ws_sm, member_client.websocket_connect(
+        f"/api/ws/whiteboard?kind=team&quarter=2026-Q4&client=pm1&team={team_id}"
+    ) as ws_peer:
+        for sock in (ws_sm, ws_peer):
+            for _ in range(4):
+                frame = sock.receive_json()
+                assert frame["type"] == "presence"
+                if len(frame["clients"]) == 2:
+                    break
+
+        ws_sm.send_json(
+            {
+                "type": "pointer",
+                "pointer": {"x": 120.5, "y": 88.25, "tool": "pointer"},
+                "button": "down",
+            }
+        )
+        cursor = ws_peer.receive_json()
+        assert cursor["type"] == "pointer"
+        assert cursor["from"] == "sm1"
+        assert cursor["pointer"]["x"] == 120.5
+        assert cursor["pointer"]["y"] == 88.25
+        assert cursor["button"] == "down"
+        assert cursor["name"]
+
+        ws_sm.send_json({"type": "pointer", "pointer": {"x": "bad", "y": "bad"}})
+        ws_sm.send_json(
+            {"type": "elements", "elements": [{"id": "live-card", "type": "rectangle"}]}
+        )
+        scene = ws_peer.receive_json()
+        assert scene["type"] == "elements"
+        assert scene["elements"][0]["id"] == "live-card"

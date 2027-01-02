@@ -1,7 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { NavLink, useLocation } from "react-router-dom";
 import {
-  ArrowLeftRight,
   BookOpen,
   CalendarRange,
   KeyRound,
@@ -12,6 +11,7 @@ import {
   Repeat2,
   Settings2,
   ShieldCheck,
+  UserRound,
 } from "lucide-react";
 import { Brand } from "./Brand";
 import { RefreshProgressStrip } from "./RefreshSync";
@@ -153,7 +153,16 @@ export function AppShell({ session, role, readOnly = false, onLogout, children }
       : readOnly || isGuest
         ? SCRUM_MASTER_READONLY_NAV
         : SCRUM_MASTER_NAV;
-  const homePath = isMemberAccount ? "/teams" : role === "developer" ? "/developer" : "/team";
+  // The logo represents the current team context: clicking it returns to that
+  // team's plan (deep-link) or to the team directory, never to the global
+  // /team traceboard view that drops the selected team.
+  const homePath = overrideTeam
+    ? `/team/${encodeURIComponent(overrideTeam.name)}`
+    : role === "developer"
+      ? "/developer"
+      : session.authenticated && !session.demo
+        ? "/teams"
+        : "/team";
 
   const handleLogout = async () => {
     if (loggingOut || !onLogout) return;
@@ -214,23 +223,14 @@ export function AppShell({ session, role, readOnly = false, onLogout, children }
               <BookOpen size={15} aria-hidden="true" />
               校验口径
             </button>
-            <NavLink
-              to="/enter"
-              className="topbar-help topbar-switch"
-              data-testid="switch-role"
-              title="切换功能入口"
-            >
-              <ArrowLeftRight size={15} aria-hidden="true" />
-              切换角色
-            </NavLink>
             {isGuest ? (
               <NavLink
-                to="/setup?reauth=1"
+                to="/"
                 className="topbar-help topbar-sm-login"
                 data-testid="sm-login"
               >
-                <KeyRound size={15} aria-hidden="true" />
-                SM 登录
+                <UserRound size={15} aria-hidden="true" />
+                登录 / 注册
               </NavLink>
             ) : null}
             <div className="topbar-user">

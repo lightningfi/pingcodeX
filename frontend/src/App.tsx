@@ -10,17 +10,15 @@ import {
 } from "react";
 import { Navigate, Route, Routes, useLocation, useNavigate, useParams } from "react-router-dom";
 import { ApiError, api, errorMessage, setCsrfToken, setTeamRequestContext } from "./api";
+import { setBrandOverrideTeam } from "./teamBrand";
 import { AppShell, type WorkspaceRole } from "./components/AppShell";
 import { RefreshSyncProvider, useRefreshSync } from "./components/RefreshSync";
 import { BrandGlyph } from "./components/Brand";
 import { BoardPage } from "./pages/BoardPage";
 import { LinksPage } from "./pages/LinksPage";
-import { RoleEntryPage } from "./pages/RoleEntryPage";
 import { AccountLoginPage } from "./pages/AccountLoginPage";
-import { RegisterPage } from "./pages/RegisterPage";
 import { AccountPage } from "./pages/AccountPage";
 import { SettingsPage } from "./pages/SettingsPage";
-import { SetupPage } from "./pages/SetupPage";
 import { TeamPlanPage } from "./pages/TeamPlanPage";
 import { TeamsPage } from "./pages/TeamsPage";
 import type {
@@ -232,7 +230,7 @@ function WorkspaceRoutes({
           />
         }
       />
-      <Route path="/setup" element={<Navigate to="/settings" replace />} />
+      <Route path="/enter" element={<Navigate to="/teams" replace />} />
       <Route path="*" element={<Navigate to="/team" replace />} />
     </Routes>
   );
@@ -261,7 +259,13 @@ function AuthenticatedApp({
   const canManage = session.demo || session.can_manage;
   const directBoardView = location.pathname.startsWith("/board/");
   const readOnly = role === "developer" || !canManage || directBoardView;
-  const onboardingPath = ["/teams", "/account"].includes(location.pathname);
+  // Team deep links (/team|/board|/whiteboard/<name>) carry their own team
+  // context resolved by the route, so they bypass the active-team / settings /
+  // member-management gates. This is how members join a team's whiteboard and
+  // how an SM opens a shared team before finishing settings.
+  const teamDeepLink = /^\/(team|board|whiteboard)\/[^/]+/.test(location.pathname);
+  const onboardingPath =
+    ["/teams", "/account"].includes(location.pathname) || teamDeepLink;
   const mustChooseTeam = !session.demo && !session.active_team && !onboardingPath;
   const mustConfigure =
     canManage &&
@@ -272,6 +276,7 @@ function AuthenticatedApp({
   const managementPath = ["/whiteboard", "/links", "/settings"].includes(location.pathname);
   const memberLockedPath =
     session.role === "member" &&
+    !teamDeepLink &&
     (managementPath || location.pathname === "/team" || location.pathname === "/developer");
   return (
     <RefreshSyncProvider
@@ -337,17 +342,20 @@ function WhiteboardTeamRoute({
       .then((response) => {
         if (!active) return;
         setTeamRequestContext(response.team.id);
+        setBrandOverrideTeam(response.team);
         setPhase("ready");
       })
       .catch((err) => {
         if (!active) return;
         setTeamRequestContext(null);
+        setBrandOverrideTeam(null);
         setPhase("missing");
         setDetail(err instanceof ApiError ? errorMessage(err, "") : "");
       });
     return () => {
       active = false;
       setTeamRequestContext(null);
+      setBrandOverrideTeam(null);
     };
   }, [projectKey]);
   if (phase === "loading") {
@@ -398,17 +406,20 @@ function SharedTeamPlanRoute({
       .then((response) => {
         if (!active) return;
         setTeamRequestContext(response.team.id);
+        setBrandOverrideTeam(response.team);
         setPhase("ready");
       })
       .catch((err) => {
         if (!active) return;
         setTeamRequestContext(null);
+        setBrandOverrideTeam(null);
         setPhase("missing");
         setDetail(err instanceof ApiError ? errorMessage(err, "") : "");
       });
     return () => {
       active = false;
       setTeamRequestContext(null);
+      setBrandOverrideTeam(null);
     };
   }, [projectKey]);
   if (phase === "loading") {
@@ -645,20 +656,25 @@ export default function App() {
           return current;
         });
       }
-      navigate("/enter", { replace: true });
+      navigate("/", { replace: true });
     }
   }, [navigate]);
 
   if (!session) return <BootScreen />;
 
-  const isRoleEntry = location.pathname === "/" || location.pathname === "/enter";
-  if (isRoleEntry) {
+  const isEntry =
+    location.pathname === "/" ||
+    location.pathname === "/enter" ||
+    location.pathname === "/login" ||
+    location.pathname === "/register";
+  if (isEntry) {
+    if (session.authenticated) return <Navigate to="/teams" replace />;
     return (
-      <RoleEntryPage
+      <AccountLoginPage
         session={session}
         notice={notice}
         onAuthenticated={handleAuthenticated}
-        onLogout={session.authenticated ? handleLogout : undefined}
+        initialMode={location.pathname === "/register" ? "register" : "login"}
       />
     );
   }
@@ -676,27 +692,6 @@ export default function App() {
   }
 
   const sharedReady = session.shared.configured;
-  if (location.pathname === "/login") {
-    return (
-      <AccountLoginPage
-        session={session}
-        notice={notice}
-        onAuthenticated={handleAuthenticated}
-      />
-    );
-  }
-  if (location.pathname === "/register") {
-    return <RegisterPage onAuthenticated={handleAuthenticated} />;
-  }
-  if (location.pathname === "/setup") {
-    return (
-      <SetupPage
-        session={session}
-        notice={notice}
-        onAuthenticated={handleAuthenticated}
-      />
-    );
-  }
   if (sharedReady && location.pathname === "/developer") {
     return (
       <SharedViewerApp
@@ -723,10 +718,7 @@ export default function App() {
       />
     );
   }
-  if (location.pathname === "/settings") {
-    return <Navigate to="/setup?reauth=1" replace />;
-  }
-  return <Navigate to="/enter" replace />;
+  return <Navigate to="/" replace />;
 }
 
 export function AppRoot() {

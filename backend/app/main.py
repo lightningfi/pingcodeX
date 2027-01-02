@@ -2894,6 +2894,33 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         {"type": "elements", "elements": data["elements"], "from": client_id},
                         exclude=client_id,
                     )
+                elif data.get("type") == "pointer" and isinstance(data.get("pointer"), dict):
+                    # Relay live cursor/laser position so collaborators see each
+                    # other's pointer without waiting for a scene save.
+                    pointer = data["pointer"]
+                    if isinstance(pointer.get("x"), (int, float)) and isinstance(
+                        pointer.get("y"), (int, float)
+                    ):
+                        await hub.broadcast(
+                            room,
+                            {
+                                "type": "pointer",
+                                "from": client_id,
+                                "name": name,
+                                "color": client["color"],
+                                "pointer": {
+                                    "x": pointer["x"],
+                                    "y": pointer["y"],
+                                    "tool": pointer.get("tool")
+                                    if pointer.get("tool") in ("pointer", "laser")
+                                    else "pointer",
+                                },
+                                "button": data.get("button")
+                                if data.get("button") in ("down", "up")
+                                else "up",
+                            },
+                            exclude=client_id,
+                        )
         except WebSocketDisconnect:
             pass
         except Exception:  # noqa: BLE001 - keep the room consistent on bad frames

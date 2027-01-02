@@ -114,3 +114,8 @@
 2. 重新采集 wheels：`pip download --only-binary=:all: --no-deps -r backend/requirements.lock -d vendor/wheels-<platform>`；平台/架构不同必须指定 `--platform/--python-version/--implementation/--abi`。
 3. 修改前端依赖后执行 `npm install`、`npm run build`，再用 `npm ci --cache ../vendor/npm-cache` 刷新离线缓存。
 4. 用 `backend/requirements-dev.lock` 重新跑完整 pytest；用 `node tests/run_e2e.mjs` 重跑浏览器验收并更新 `qa/e2e-report.json` 与截图。
+
+## websockets==16.0（2027-01-02 新增）
+
+- 用途：`uvicorn` 处理 `WS /api/ws/whiteboard` 实时协作（元素 + 鼠标指针）所需的 WebSocket 协议实现。缺失时 uvicorn 对 WS 升级返回 404，实时协作完全不可用。
+- 离线 wheel：`vendor/wheels-win/websockets-16.0-cp311-cp311-win_amd64.whl`、`vendor/wheels-linux/websockets-16.0-cp311-cp311-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl`（Python 3.11）；校验和见 `vendor/SHA256SUMS.txt`。

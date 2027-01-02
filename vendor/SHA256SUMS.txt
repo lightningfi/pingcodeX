@@ -57,3 +57,5 @@ f072f4d804ea359e4eaf198b1af7a8b0943881a87f31bb764f8bf219bb9419e0  vendor/wheels-
 f072f4d804ea359e4eaf198b1af7a8b0943881a87f31bb764f8bf219bb9419e0  vendor/wheels-win/annotated_types-0.8.0-py3-none-any.whl
 fabde235081afc2c5a5203d5df75e15297720295c423a6258ac729b60d6ac15e  vendor/wheels-linux/opentelemetry_api-1.46.2-py3-none-any.whl
 fabde235081afc2c5a5203d5df75e15297720295c423a6258ac729b60d6ac15e  vendor/wheels-win/opentelemetry_api-1.46.2-py3-none-any.whl
+08d7af67b64d29823fed316505a89b86705f2b7981c07848fb5e3ea3020c1abe  vendor/wheels-linux/websockets-16.0-cp311-cp311-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl
+8d7f0659570eefb578dacde98e24fb60af35350193e4f56e11190787bee77dac  vendor/wheels-win/websockets-16.0-cp311-cp311-win_amd64.whl
