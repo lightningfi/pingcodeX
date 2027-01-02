@@ -30,6 +30,8 @@ import {
   Loader2,
   Pencil,
   Plus,
+  Lock,
+  LockOpen,
   RefreshCw,
   Save,
   Search,
@@ -45,10 +47,10 @@ import {
 import { NodeInspector } from "../components/NodeInspector";
 import { useToast } from "../components/Toast";
 import type {
+  AuthSession,
   BoardResponse,
   PlanNode,
   Role,
-  SessionInfo,
   WhiteboardBoard,
   WhiteboardListResponse,
 } from "../types";
@@ -61,7 +63,7 @@ import {
 } from "../utils";
 
 interface WhiteboardPageProps {
-  session: SessionInfo;
+  session: AuthSession;
   onSessionExpired: (message: string) => void;
   dataRevision?: number;
 }
@@ -742,6 +744,11 @@ export default function WhiteboardPage({
   const [teamQuarter, setTeamQuarter] = useState("");
   const [boardBusy, setBoardBusy] = useState(false);
   const [exporting, setExporting] = useState<"png" | "scene" | null>(null);
+  const [docLock, setDocLock] = useState<{ locked: boolean; by: string; canUnlock: boolean }>({
+    locked: false,
+    by: "",
+    canUnlock: false,
+  });
   const [clientId] = useState(() => Math.random().toString(36).slice(2, 10));
   const [onlineMembers, setOnlineMembers] = useState<
     { id: string; name: string; color: number }[]
@@ -818,6 +825,16 @@ export default function WhiteboardPage({
           window.setTimeout(() => {
             remoteApplyingRef.current = false;
           }, 0);
+          return;
+        }
+        if (message.type === "lock") {
+          const locked = Boolean(message.locked);
+          const by = typeof message.locked_by_name === "string" ? message.locked_by_name : "";
+          setDocLock((prev) => ({ ...prev, locked, by }));
+          notify(
+            locked ? `白板已被「${by || "其他用户"}」锁定，进入只读模式。` : "白板已解锁，恢复编辑。",
+            locked ? "info" : "success",
+          );
           return;
         }
         if (message.type === "saved" && typeof message.version === "number") {
@@ -987,6 +1004,14 @@ export default function WhiteboardPage({
       updated_by_name: board?.updated_by_name || "",
     });
     setSaveState(board ? "saved" : "idle");
+    setDocLock({
+      locked: Boolean(board?.locked_by_id),
+      by: board?.locked_by_name || "",
+      canUnlock: Boolean(
+        board &&
+          (board.kind === "personal" ? board.is_owner : session.can_manage),
+      ),
+    });
     setSelectedCard(null);
     setInspectorNode(null);
     setCardIds(extractCardIds(Array.isArray((board?.scene as { elements?: unknown })?.elements)
@@ -1001,7 +1026,9 @@ export default function WhiteboardPage({
     setEditorReady(false);
     setEditorScene(initialSceneFromBoard(board));
     setEditorKey((value) => value + 1);
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session]);
+
 
   const fetchActiveBoard = useCallback(async (): Promise<WhiteboardBoard | null> => {
     const current = activeDocRef.current;
@@ -1244,6 +1271,12 @@ export default function WhiteboardPage({
         if (generation !== loadGenerationRef.current) return false;
         if (err instanceof ApiError && err.status === 401) {
           onSessionExpired(err.message);
+          return false;
+        }
+        if (err instanceof ApiError && err.status === 423) {
+          setDocLock((prev) => ({ ...prev, locked: true, by: prev.by || "团队负责人" }));
+          setSaveState("idle");
+          notify(err.message, "error");
           return false;
         }
         if (err instanceof ApiError && err.code === "WHITEBOARD_VERSION_CONFLICT") {
@@ -1686,6 +1719,32 @@ export default function WhiteboardPage({
     );
   };
 
+  const handleLockToggle = async () => {
+    const currentDoc = activeDocRef.current;
+    if (!currentDoc?.id) return;
+    const nextLocked = !docLock.locked;
+    try {
+      const response = await api.lockWhiteboard(currentDoc.id, nextLocked);
+      setDocLock({
+        locked: Boolean(response.board.locked_by_id),
+        by: response.board.locked_by_name || "",
+        canUnlock: true,
+      });
+      notify(
+        nextLocked
+          ? "白板已锁定：所有人变为只读，仅你可解锁。"
+          : "白板已解锁，恢复全员编辑。",
+        "success",
+      );
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        onSessionExpired(err.message);
+        return;
+      }
+      notify(errorMessage(err, "锁定操作失败。"), "error");
+    }
+  };
+
   const handleAddTemplate = () => {
     const instance = apiRef.current;
     if (!instance) return;
@@ -1822,6 +1881,18 @@ export default function WhiteboardPage({
             <Columns3 size={16} aria-hidden="true" />
             添加 Scrum 列
           </button>
+          {activeDoc &&
+          (activeDoc.kind === "team" ? session.can_manage : docLock.canUnlock) ? (
+            <button
+              type="button"
+              className="btn btn-quiet"
+              data-testid={docLock.locked ? "whiteboard-unlock-button" : "whiteboard-lock-button"}
+              onClick={() => void handleLockToggle()}
+            >
+              {docLock.locked ? <LockOpen size={16} aria-hidden="true" /> : <Lock size={16} aria-hidden="true" />}
+              {docLock.locked ? "解锁白板" : "锁定白板"}
+            </button>
+          ) : null}
           <button
             type="button"
             className="btn btn-quiet"
@@ -2231,10 +2302,28 @@ export default function WhiteboardPage({
                 }}
                 initialData={editorScene}
                 onChange={handleExcalidrawChange}
+                viewModeEnabled={docLock.locked}
                 theme="light"
                 name={title || "Scrum 规划白板"}
                 langCode="zh-CN"
               />
+            ) : null}
+            {docLock.locked ? (
+              <div className="whiteboard-lock-overlay" data-testid="whiteboard-lock-overlay">
+                <Lock size={22} aria-hidden="true" />
+                <strong>白板已锁定 · 全员只读</strong>
+                <span>由 {docLock.by || "团队负责人"} 锁定</span>
+                {docLock.canUnlock ? (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-small"
+                    onClick={() => void handleLockToggle()}
+                  >
+                    <LockOpen size={14} aria-hidden="true" />
+                    解锁
+                  </button>
+                ) : null}
+              </div>
             ) : null}
           </div>
         </section>

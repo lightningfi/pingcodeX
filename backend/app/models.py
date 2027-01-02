@@ -215,3 +215,54 @@ class AuthLogin(BaseModel):
 
     username: str = Field(min_length=1, max_length=128)
     password: str = Field(min_length=1, max_length=512)
+
+class RegisterRequest(BaseModel):
+    """Open self-registration with an explicit role choice."""
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    username: str = Field(min_length=2, max_length=64)
+    password: str = Field(min_length=8, max_length=512)
+    display_name: str = Field(default="", max_length=64)
+    role: Literal["member", "scrum_master"] = "member"
+
+    @field_validator("username")
+    @classmethod
+    def _safe_username(cls, value: str) -> str:
+        cleaned = re.sub(r"\s+", "", value)
+        if not re.fullmatch(r"[\w\u4e00-\u9fff.@-]+", cleaned):
+            raise ValueError("用户名仅支持字母、数字、中文、点、下划线、连字符与 @")
+        return cleaned
+
+
+class TokenBind(BaseModel):
+    """Bind a new PingCode PAT to the operator's personal token vault."""
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    token: str = Field(min_length=8, max_length=4096)
+    token_expires_at: str = Field(default="", max_length=32)
+
+
+class PasswordChange(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    old_password: str = Field(min_length=1, max_length=512)
+    new_password: str = Field(min_length=8, max_length=512)
+
+
+class ProfileUpdate(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    display_name: str = Field(min_length=1, max_length=64)
+
+
+class AdminUserUpdate(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    role: Literal["member", "scrum_master"] | None = None
+    status: Literal["active", "disabled"] | None = None
+
+
+class WhiteboardLockUpdate(BaseModel):
+    locked: bool

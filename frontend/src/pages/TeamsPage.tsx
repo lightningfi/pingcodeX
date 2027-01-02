@@ -19,6 +19,7 @@ import { TeamLogo } from "../components/TeamLogo";
 import { useToast } from "../components/Toast";
 import type {
   AuthSession,
+  MyToken,
   TeamPayload,
   TeamSummary,
 } from "../types";
@@ -61,6 +62,7 @@ export function TeamsPage({
   const [description, setDescription] = useState("");
   const [teamToken, setTeamToken] = useState("");
   const [tokenExpires, setTokenExpires] = useState("");
+  const [myTokens, setMyTokens] = useState<MyToken[] | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [busyTeamId, setBusyTeamId] = useState<string | null>(null);
@@ -150,7 +152,16 @@ export function TeamsPage({
   const openCreate = () => {
     resetForm();
     setFormOpen(true);
+    if (session.role === "scrum_master") {
+      api
+        .listMyTokens()
+        .then((response) => setMyTokens(response.tokens))
+        .catch(() => setMyTokens(null));
+    }
   };
+
+  const isMember = session.role === "member";
+  const activeToken = (myTokens ?? []).find((item) => item.is_active) ?? null;
 
   const openEdit = (team: TeamSummary) => {
     setEditingId(team.id);
@@ -179,12 +190,12 @@ export function TeamsPage({
       description: description.trim(),
     };
     if (!editingId) {
-      if (session.auth_kind === "user" && !teamToken.trim()) {
-        setFormError("账号创建团队必须填写该团队的 PingCode 个人访问令牌（需项目/产品读取权限）。");
-        return;
+      // Token resolution happens server-side: the SM's active vault token is
+      // used automatically; pasting here is only a manual override.
+      if (teamToken.trim()) {
+        payload.token = teamToken.trim();
+        payload.token_expires_at = tokenExpires.trim();
       }
-      payload.token = teamToken.trim();
-      payload.token_expires_at = tokenExpires.trim();
     }
     setSaving(true);
     try {
@@ -260,6 +271,24 @@ export function TeamsPage({
     }
   };
 
+  const takeoverTeam = async (team: TeamSummary) => {
+    if (busyTeamId) return;
+    setBusyTeamId(team.id);
+    try {
+      const response = await api.adminTakeoverTeam(team.id);
+      await load();
+      notify(`已接管团队「${response.team.name}」，现在可以管理它的数据源与令牌。`, "success");
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        onSessionExpired(err.message);
+        return;
+      }
+      notify(errorMessage(err, "接管团队失败。"), "error");
+    } finally {
+      setBusyTeamId(null);
+    }
+  };
+
   const copyShareLink = async (teamName: string, kind: "board" | "plan") => {
     const path =
       kind === "board"
@@ -286,20 +315,23 @@ export function TeamsPage({
           </div>
           <h1>团队</h1>
           <p>
-            团队是配置与数据的作用域：每个团队独立维护个人令牌、产品/项目关系、交付关系来源与本地关联、缓存和白板。
-            只有 Scrum Master 在这里选择团队进入或配置；队员直接访问 <code>/board/团队名称</code> 即可。
+            {isMember
+              ? "从下面的团队入口进入团队计划、追溯检查或规划白板；也可直接使用分享链接，无需登录。"
+              : "团队是配置与数据的作用域：每个团队独立维护产品/项目关系、交付关系来源、缓存和白板；成员从团队入口只读使用。"}
           </p>
         </div>
         <div className="page-actions">
-          <button
-            type="button"
-            className="btn btn-primary"
-            data-testid="create-team-button"
-            onClick={openCreate}
-          >
-            <Plus size={16} aria-hidden="true" />
-            新建团队
-          </button>
+          {isMember ? null : (
+            <button
+              type="button"
+              className="btn btn-primary"
+              data-testid="create-team-button"
+              onClick={openCreate}
+            >
+              <Plus size={16} aria-hidden="true" />
+              新建团队
+            </button>
+          )}
         </div>
       </div>
 
@@ -369,12 +401,28 @@ export function TeamsPage({
                   autoComplete="off"
                 />
               </div>
-              {!editingId ? (
+              {!editingId && session.role !== "member" ? (
                 <>
-                  <div className="form-field">
-                    <label htmlFor="team-token-input">
-                      PingCode 个人访问令牌{session.auth_kind === "user" ? "（必填）" : "（可选）"}
-                    </label>
+                  <div className="form-field" data-testid="active-token-summary">
+                    <label>数据源令牌</label>
+                    {activeToken ? (
+                      <div className="team-token-meta is-inline">
+                        <span>使用「我的令牌」中生效的令牌（有效期：{activeToken.expires_at || "未记录"}）</span>
+                        <span>
+                          已确认权限：
+                          {activeToken.permissions.length > 0
+                            ? activeToken.permissions.join("、")
+                            : "待校验"}
+                        </span>
+                      </div>
+                    ) : (
+                      <p className="field-help team-token-warning">
+                        尚未绑定生效令牌：请先到「账号与令牌」绑定 PingCode 令牌，或在下方手动粘贴。
+                      </p>
+                    )}
+                  </div>
+                  <details className="form-field">
+                    <summary>手动粘贴令牌（可选，默认使用生效令牌）</summary>
                     <input
                       id="team-token-input"
                       data-testid="team-token-input"
@@ -384,29 +432,11 @@ export function TeamsPage({
                         setTeamToken(event.target.value);
                         setFormError(null);
                       }}
-                      placeholder="粘贴该团队自己的 pcpat_… 令牌"
+                      placeholder="粘贴 pcpat_… 令牌，仅本次创建使用"
                       autoComplete="new-password"
                       spellCheck={false}
                     />
-                    <p className="field-help">
-                      {session.auth_kind === "user"
-                        ? "账号登录创建团队必须绑定该团队的 PingCode 令牌（需项目 / 产品读取权限），创建时会立即校验并记录已确认的权限。"
-                        : "留空则沿用当前登录的 PingCode 令牌；填写则以该令牌作为这个团队的数据源凭据。"}
-                    </p>
-                  </div>
-                  <div className="form-field">
-                    <label htmlFor="team-token-expires-input">令牌有效期（选填）</label>
-                    <input
-                      id="team-token-expires-input"
-                      data-testid="team-token-expires-input"
-                      type="date"
-                      value={tokenExpires}
-                      onChange={(event) => setTokenExpires(event.target.value)}
-                    />
-                    <p className="field-help">
-                      PingCode 创建令牌时会显示有效期；Open API 不会返回该值，请在此记录，便于到期前更换。
-                    </p>
-                  </div>
+                  </details>
                 </>
               ) : null}
               {editingId ? (
@@ -501,10 +531,12 @@ export function TeamsPage({
               <h2>还没有团队</h2>
               <p>创建第一个团队，配置它自己的数据源、交付关系与看板。</p>
               <div className="state-actions">
-                <button type="button" className="btn btn-primary" onClick={openCreate}>
-                  <Plus size={16} aria-hidden="true" />
-                  创建第一个团队
-                </button>
+                {isMember ? null : (
+                  <button type="button" className="btn btn-primary" onClick={openCreate}>
+                    <Plus size={16} aria-hidden="true" />
+                    创建第一个团队
+                  </button>
+                )}
               </div>
             </div>
           ) : (
@@ -543,26 +575,30 @@ export function TeamsPage({
                     <div className="board-card-link">
                       <Link2 size={14} aria-hidden="true" />
                       <code>/board/{team.name}</code>
-                      <button
-                        type="button"
-                        className="btn btn-quiet btn-small"
-                        onClick={() => void copyShareLink(team.name, "board")}
-                        data-testid={`copy-team-${team.id}`}
-                        title="复制追溯检查分享链接（无需登录，只读）"
-                      >
-                        <Copy size={14} aria-hidden="true" />
-                        复制追溯链接
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-quiet btn-small"
-                        onClick={() => void copyShareLink(team.name, "plan")}
-                        data-testid={`copy-plan-link-${team.id}`}
-                        title="复制团队计划分享链接（无需登录，只读）"
-                      >
-                        <Copy size={14} aria-hidden="true" />
-                        复制计划链接
-                      </button>
+                      {isMember ? null : (
+                        <>
+                          <button
+                            type="button"
+                            className="btn btn-quiet btn-small"
+                            onClick={() => void copyShareLink(team.name, "board")}
+                            data-testid={`copy-team-${team.id}`}
+                            title="复制追溯检查分享链接（无需登录，只读）"
+                          >
+                            <Copy size={14} aria-hidden="true" />
+                            复制追溯链接
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-quiet btn-small"
+                            onClick={() => void copyShareLink(team.name, "plan")}
+                            data-testid={`copy-plan-link-${team.id}`}
+                            title="复制团队计划分享链接（无需登录，只读）"
+                          >
+                            <Copy size={14} aria-hidden="true" />
+                            复制计划链接
+                          </button>
+                        </>
+                      )}
                     </div>
                     {team.can_manage ? (
                       <div className="team-token-meta" data-testid={`team-token-meta-${team.id}`}>
@@ -594,6 +630,34 @@ export function TeamsPage({
                       </span>
                     </div>
                     <div className="board-card-actions">
+                      {isMember ? (
+                        <>
+                          <button
+                            type="button"
+                            className="btn btn-primary btn-small"
+                            onClick={() => navigate(`/team/${encodeURIComponent(team.name)}`)}
+                            data-testid={`member-plan-${team.id}`}
+                          >
+                            团队计划
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-small"
+                            onClick={() => navigate(`/board/${encodeURIComponent(team.name)}`)}
+                            data-testid={`member-board-${team.id}`}
+                          >
+                            追溯检查
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-quiet btn-small"
+                            onClick={() => navigate(`/whiteboard/${encodeURIComponent(team.name)}`)}
+                            data-testid={`member-whiteboard-${team.id}`}
+                          >
+                            规划白板
+                          </button>
+                        </>
+                      ) : (
                       <button
                         type="button"
                         className="btn btn-primary btn-small"
@@ -604,6 +668,7 @@ export function TeamsPage({
                         {busy ? <Loader2 size={14} className="spin" aria-hidden="true" /> : <ExternalLink size={14} aria-hidden="true" />}
                         {team.configured ? "进入团队" : "开始配置"}
                       </button>
+                      )}
                       {team.can_manage ? (
                         <>
                           <button
@@ -636,15 +701,26 @@ export function TeamsPage({
                             删除
                           </button>
                         </>
-                      ) : (
-                        <span
-                          className="team-readonly-note"
-                          data-testid={`team-readonly-${team.id}`}
-                          title="只有创建该团队的 Scrum Master 可以配置或修改此团队"
-                        >
-                          仅创建者可修改
-                        </span>
-                      )}
+                      ) : session.is_platform_admin ? (
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-small"
+                            onClick={() => void takeoverTeam(team)}
+                            disabled={busy}
+                            data-testid={`takeover-team-${team.id}`}
+                            title="应急账号接管该团队的管理权"
+                          >
+                            接管
+                          </button>
+                        ) : (
+                          <span
+                            className="team-readonly-note"
+                            data-testid={`team-readonly-${team.id}`}
+                            title="只有创建该团队的 Scrum Master 可以配置或修改此团队"
+                          >
+                            仅创建者可修改
+                          </span>
+                        )}
                     </div>
                   </article>
                 );

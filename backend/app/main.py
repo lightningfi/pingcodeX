@@ -31,16 +31,22 @@ from .db import Database
 from .demo_data import DEMO_WORKSPACE, demo_user, seed_demo
 from .errors import AppError, UpstreamError
 from .models import (
+    AdminUserUpdate,
     AuthLogin,
     CurrentPeriodUpdate,
     LinkCreate,
+    PasswordChange,
+    ProfileUpdate,
+    RegisterRequest,
     SessionCreate,
     SprintLeaveUpdate,
     TeamCreate,
     TeamCredentialUpdate,
     TeamLogoUpdate,
     TeamSwitch,
+    TokenBind,
     WhiteboardCreate,
+    WhiteboardLockUpdate,
     WhiteboardMetaUpdate,
     WhiteboardSave,
     WorkspaceSettings,
@@ -626,6 +632,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "shared": shared_workspace_info(),
             "login_methods": login_methods(),
             "auth_kind": payload.get("auth_kind") or "pingcode",
+            "role": payload.get("role") or "member",
+            "is_platform_admin": bool(payload.get("is_platform_admin")),
             "can_manage": can_manage_workspace(payload),
             "active_team": active_team_public(payload),
         }
@@ -702,7 +710,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 raise AppError(404, "TEAM_NOT_FOUND", "团队不存在或已被删除。")
             payload = team_session_payload(team)
             cookie = optional_cookie_session(request)
-            if cookie is not None and (cookie.get("demo") or can_manage_team(team, cookie)):
+            if cookie is not None:
+                # Any logged-in session keeps its identity inside the team
+                # context (members collaborate on whiteboards; managers keep
+                # their write rights). Truly anonymous requests stay viewers.
                 merged = {
                     **payload,
                     "user": cookie.get("user", payload.get("user")),
@@ -712,6 +723,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 if cookie.get("user_id"):
                     merged["user_id"] = cookie["user_id"]
                     merged["auth_kind"] = cookie.get("auth_kind") or "user"
+                    merged["role"] = cookie.get("role") or "member"
                 return merged
             payload["_shared_viewer"] = True
             return payload
@@ -801,16 +813,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if team is None:
             teams = db.list_user_teams(user_row["id"])
             team = teams[0] if teams else None
+        role = str(user_row.get("role") or "member")
+        platform_admin = bool(int(user_row.get("is_platform_admin") or 0))
         if team is not None:
             payload = team_session_payload(team)
             payload["user"] = user_public
             payload["user_id"] = user_row["id"]
             payload["auth_kind"] = "user"
+            payload["role"] = role
+            payload["is_platform_admin"] = platform_admin
             payload["demo"] = False
             return payload
         return {
             "user_id": user_row["id"],
             "auth_kind": "user",
+            "role": role,
+            "is_platform_admin": platform_admin,
             "user": user_public,
             "token": "",
             "base_url": default_base_url(),
@@ -818,8 +836,49 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "demo": False,
         }
 
+    rate_limit_bucket: dict[str, list[float]] = {}
+
+    def rate_limit(key: str, limit: int, window: float) -> None:
+        now = time.time()
+        hits = [ts for ts in rate_limit_bucket.get(key, []) if now - ts < window]
+        if len(hits) >= limit:
+            raise AppError(429, "RATE_LIMITED", "尝试过于频繁，请稍后再试。")
+        hits.append(now)
+        rate_limit_bucket[key] = hits
+
+    def migrate_legacy_pingcode_owners() -> None:
+        """Old PAT-login accounts that own teams get local passwords (file bootstrap)."""
+
+        generated: list[str] = []
+        for user_row in db.list_users():
+            if user_row.get("source") != "pingcode":
+                continue
+            if user_row.get("password_hash"):
+                continue
+            if not db.list_user_teams(user_row["id"]):
+                continue
+            password = new_secret(12)
+            db.update_local_user_password(user_row["id"], hash_password(password))
+            generated.append(f"username={user_row['username']}	password={password}")
+        if generated:
+            try:
+                target = settings.data_dir / "legacy-account-passwords.txt"
+                with target.open("a", encoding="utf-8") as fh:
+                    fh.write("\n".join(generated) + "\n")
+                logger.warning(
+                    "Migrated %d legacy PingCode-owner accounts; credentials written to %s",
+                    len(generated),
+                    target,
+                )
+            except OSError:
+                logger.warning(
+                    "Migrated %d legacy PingCode-owner accounts (credential file write failed)",
+                    len(generated),
+                )
+
     ensure_legacy_team()
     ensure_local_admin()
+    migrate_legacy_pingcode_owners()
 
     def new_client(payload: dict[str, Any]) -> PingCodeClient:
         return PingCodeClient(
@@ -928,17 +987,45 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 payload["auth_kind"] = "pingcode"
         return create_session_response(payload)
 
-    @app.post("/api/auth/login")
-    async def account_login(body: AuthLogin) -> JSONResponse:
-        """Login with a local emergency admin or an LDAP/AD account."""
+    @app.post("/api/auth/register")
+    async def register_account(body: RegisterRequest, request: Request) -> JSONResponse:
+        """Open self-registration with an explicit role choice (member / SM)."""
 
+        client_host = request.client.host if request and request.client else "unknown"
+        rate_limit(f"register:{client_host}", 5, 300)
+        if db.get_user_by_username(body.username) is not None:
+            raise AppError(409, "USERNAME_TAKEN", "该用户名已被占用，请换一个。")
+        user_row = db.create_local_user(
+            body.username,
+            hash_password(body.password),
+            body.display_name or body.username,
+            False,
+            body.role,
+        )
+        db.touch_user_login(user_row["id"])
+        db.purge_expired_sessions()
+        payload = build_user_session_payload(user_row)
+        return create_session_response(payload)
+
+    @app.post("/api/auth/login")
+    async def account_login(body: AuthLogin, request: Request) -> JSONResponse:
+        """Login with a local account or an LDAP/AD account."""
+
+        client_host = request.client.host if request and request.client else "unknown"
+        rate_limit(f"login:{client_host}", 10, 300)
         username = body.username.strip()
         password = body.password
         local_user = db.get_user_by_source_external("local", username)
-        if local_user is not None:
-            if not verify_password(password, str(local_user.get("password_hash") or "")):
+        matched = local_user
+        if matched is None:
+            by_name = db.get_user_by_username(username)
+            if by_name is not None and (by_name.get("password_hash") or ""):
+                # Migrated legacy PingCode-owner accounts carry a local password.
+                matched = by_name
+        if matched is not None:
+            if not verify_password(password, str(matched.get("password_hash") or "")):
                 raise AppError(401, "INVALID_CREDENTIALS", "用户名或密码错误。")
-            user_row = local_user
+            user_row = matched
         else:
             if not ldap_auth.ldap_configured(settings):
                 raise AppError(
@@ -1177,6 +1264,221 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def confirmed_permission_labels(checks: list[dict[str, Any]]) -> list[str]:
         return [str(check["label"]) for check in checks if check.get("ok")]
 
+    # ------------------------------------------------------------ my account
+    def require_login_user(session: dict[str, Any]) -> dict[str, Any]:
+        user_id = str(session.get("user_id") or "")
+        user_row = db.get_user(user_id) if user_id else None
+        if user_row is None:
+            raise AppError(401, "SESSION_REQUIRED", "请先登录后操作。")
+        return user_row
+
+    def user_token_public(row: dict[str, Any]) -> dict[str, Any]:
+        try:
+            permissions = json.loads(row.get("permissions") or "[]")
+        except (TypeError, ValueError):
+            permissions = []
+        if not isinstance(permissions, list):
+            permissions = []
+        return {
+            "id": row["id"],
+            "base_url": row.get("base_url") or "",
+            "expires_at": row.get("expires_at") or "",
+            "permissions": [str(item) for item in permissions],
+            "checked_at": float(row.get("checked_at") or 0),
+            "is_active": bool(row.get("is_active")),
+            "created_at": float(row.get("created_at") or 0),
+        }
+
+    async def validate_token_credentials(
+        base_url: str, token: str
+    ) -> list[dict[str, Any]]:
+        """Validate a PingCode PAT (catalog + permission probes) without a team."""
+
+        payload = {
+            "token": token,
+            "base_url": base_url,
+            "workspace_key": f"probe:{uuid.uuid4().hex[:8]}",
+            "demo": False,
+            "user": {"id": "", "name": "", "username": "", "email": None},
+        }
+        await fetch_catalog(payload)
+        async with new_client(payload) as client:
+            return await probe_token_permissions(client)
+
+    @app.get("/api/my/tokens")
+    def list_my_tokens(
+        session: dict[str, Any] = Depends(current_session),
+    ) -> dict[str, Any]:
+        user_row = require_login_user(session)
+        return {"tokens": [user_token_public(row) for row in db.list_user_tokens(user_row["id"])]}
+
+    @app.post("/api/my/tokens")
+    async def bind_my_token(
+        body: TokenBind,
+        session: dict[str, Any] = Depends(current_session),
+    ) -> dict[str, Any]:
+        """Bind a new PAT: it becomes the single active token and syncs all teams."""
+
+        user_row = require_login_user(session)
+        base_url = normalize_base_url(
+            str(session.get("base_url") or default_base_url())
+        )
+        token = body.token.strip()
+        checks = await validate_token_credentials(base_url, token)
+        labels = confirmed_permission_labels(checks)
+        sealed = cipher.encrypt(
+            json.dumps({"token": token, "base_url": base_url}, ensure_ascii=False)
+        )
+        row = db.create_user_token(
+            user_row["id"],
+            base_url,
+            sealed,
+            body.token_expires_at,
+            labels,
+            time.time(),
+        )
+        # Sync every team whose credential came from this user's token vault.
+        synced_teams = 0
+        token_ids = [item["id"] for item in db.list_user_tokens(user_row["id"])]
+        for team in db.list_teams_for_source_tokens(token_ids):
+            try:
+                existing = json.loads(cipher.decrypt(team["sealed_token"]))
+            except (AppError, json.JSONDecodeError, TypeError):
+                existing = {}
+            sealed_payload = {
+                **(existing if isinstance(existing, dict) else {}),
+                "token": token,
+                "base_url": base_url,
+            }
+            sealed_payload.setdefault("demo", False)
+            db.update_team_sealed_token(
+                team["id"], cipher.encrypt(json.dumps(sealed_payload, ensure_ascii=False))
+            )
+            db.save_team_token_meta(
+                team["id"], body.token_expires_at, labels, checked_at=time.time()
+            )
+            db.update_team_source_token(team["id"], row["id"])
+            synced_teams += 1
+        return {
+            "token": user_token_public(row),
+            "synced_teams": synced_teams,
+            "permission_checks": checks,
+        }
+
+    @app.delete("/api/my/tokens/{token_id}")
+    def delete_my_token(
+        token_id: str,
+        session: dict[str, Any] = Depends(current_session),
+    ) -> dict[str, Any]:
+        user_row = require_login_user(session)
+        if not db.delete_user_token(user_row["id"], token_id):
+            raise AppError(
+                409,
+                "TOKEN_DELETE_FORBIDDEN",
+                "生效中的令牌不能删除；请先绑定新令牌，或将该令牌保持为历史记录。",
+            )
+        return {"ok": True}
+
+    @app.put("/api/my/profile")
+    def update_my_profile(
+        body: ProfileUpdate,
+        session: dict[str, Any] = Depends(current_session),
+    ) -> dict[str, Any]:
+        user_row = require_login_user(session)
+        db.update_user_profile(user_row["id"], body.display_name.strip(), str(user_row.get("email") or ""))
+        updated = db.get_user(user_row["id"])
+        assert updated is not None
+        return {"user": public_user(updated)}
+
+    @app.put("/api/my/password")
+    def change_my_password(
+        body: PasswordChange,
+        session: dict[str, Any] = Depends(current_session),
+    ) -> dict[str, Any]:
+        user_row = require_login_user(session)
+        stored = str(user_row.get("password_hash") or "")
+        if not stored:
+            raise AppError(
+                409,
+                "PASSWORD_UNAVAILABLE",
+                "当前账号没有本地密码（如 LDAP 账号），无法在此修改。",
+            )
+        if not verify_password(body.old_password, stored):
+            raise AppError(401, "INVALID_CREDENTIALS", "当前密码不正确。")
+        db.update_local_user_password(user_row["id"], hash_password(body.new_password))
+        return {"ok": True}
+
+    # ------------------------------------------------------- admin (fallback)
+    def platform_admin_session(
+        session: dict[str, Any] = Depends(current_session),
+    ) -> dict[str, Any]:
+        user_row = require_login_user(session)
+        if not int(user_row.get("is_platform_admin") or 0):
+            raise AppError(403, "ADMIN_REQUIRED", "仅系统应急账号可执行该操作。")
+        return session
+
+    def admin_user_public(row: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "id": row["id"],
+            "username": row["username"],
+            "display_name": row.get("display_name") or row["username"],
+            "email": row.get("email") or "",
+            "source": row.get("source") or "",
+            "role": row.get("role") or "member",
+            "status": row.get("status") or "active",
+            "is_platform_admin": bool(row.get("is_platform_admin")),
+            "created_at": float(row.get("created_at") or 0),
+            "last_login_at": row.get("last_login_at"),
+        }
+
+    @app.get("/api/admin/users")
+    def admin_list_users(
+        session: dict[str, Any] = Depends(platform_admin_session),
+    ) -> dict[str, Any]:
+        return {"users": [admin_user_public(row) for row in db.list_users()]}
+
+    @app.put("/api/admin/users/{user_id}")
+    def admin_update_user(
+        user_id: str,
+        body: AdminUserUpdate,
+        session: dict[str, Any] = Depends(platform_admin_session),
+    ) -> dict[str, Any]:
+        target = db.get_user(user_id)
+        if target is None:
+            raise AppError(404, "USER_NOT_FOUND", "用户不存在。")
+        updated = db.update_user_role_status(user_id, body.role, body.status)
+        assert updated is not None
+        return {"user": admin_user_public(updated)}
+
+    @app.post("/api/admin/users/{user_id}/password-reset")
+    def admin_reset_password(
+        user_id: str,
+        session: dict[str, Any] = Depends(platform_admin_session),
+    ) -> dict[str, Any]:
+        target = db.get_user(user_id)
+        if target is None:
+            raise AppError(404, "USER_NOT_FOUND", "用户不存在。")
+        password = new_secret(12)
+        db.update_local_user_password(user_id, hash_password(password))
+        return {"username": target["username"], "password": password}
+
+    @app.post("/api/admin/teams/{team_id}/takeover")
+    def admin_takeover_team(
+        team_id: str,
+        session: dict[str, Any] = Depends(platform_admin_session),
+    ) -> dict[str, Any]:
+        """Emergency takeover: the platform account becomes a manager of the team."""
+
+        team = db.get_team(team_id)
+        if team is None:
+            raise AppError(404, "TEAM_NOT_FOUND", "团队不存在或已被删除。")
+        user_row = require_login_user(session)
+        db.ensure_team_owner(team_id, user_row["id"])
+        db.update_user_role_status(user_row["id"], "scrum_master")
+        row = db.get_team(team_id)
+        assert row is not None
+        return {"team": team_public(row, session)}
+
     # -------------------------------------------------------------------- teams
     def ensure_team_name_available(name: str, exclude_id: str | None = None) -> str:
         normalized = normalise_team_key(name)
@@ -1279,24 +1581,55 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise AppError(409, "TEAM_CREATE_DEMO_UNSUPPORTED", "演示工作区不支持创建团队。")
         normalized = ensure_team_name_available(body.name)
         auth_kind = str(session.get("auth_kind") or "pingcode")
+        user_row = (
+            db.get_user(str(session.get("user_id"))) if session.get("user_id") else None
+        )
+        role = str(user_row.get("role") or "member") if user_row else "member"
+        is_platform_admin = bool(user_row and int(user_row.get("is_platform_admin") or 0))
+        if (
+            auth_kind == "user"
+            and role != "scrum_master"
+            and not is_platform_admin
+        ):
+            raise AppError(
+                403,
+                "TEAM_CREATE_FORBIDDEN",
+                "成员角色不能创建团队；如需管理团队，请注册 Scrum Master 账号。",
+            )
         token = body.token.strip()
-        if auth_kind == "user" and not token:
+        expires = body.token_expires_at.strip()
+        source_token_id = ""
+        if not token and session.get("user_id"):
+            # Prefer the operator's active vault token (the "bind once, use
+            # everywhere" model); fall back to legacy session tokens.
+            active = db.get_active_user_token(str(session["user_id"]))
+            if active is not None:
+                try:
+                    vault = json.loads(cipher.decrypt(active["token_sealed"]))
+                except (AppError, json.JSONDecodeError, TypeError):
+                    vault = {}
+                token = str(vault.get("token") or "")
+                if token:
+                    expires = str(active.get("expires_at") or "")
+                    source_token_id = active["id"]
+                    if str(vault.get("base_url") or ""):
+                        session = {**session, "base_url": vault["base_url"]}
+        if not token and auth_kind != "user":
+            token = str(session.get("token") or "")
+        if not token and auth_kind == "user":
             raise AppError(
                 422,
                 "TEAM_TOKEN_REQUIRED",
-                "账号创建团队必须绑定该团队的 PingCode 个人访问令牌：请先在 PingCode「个人设置 → "
-                "个人访问令牌」创建只读令牌（需项目/产品读取权限），再回到这里填写。",
+                "创建团队需要 PingCode 个人访问令牌：请先在「账号与令牌」页绑定生效令牌（绑定一次，"
+                "之后建团队自动使用），或在下方直接粘贴令牌。",
             )
         team_id = uuid.uuid4().hex[:12]
         workspace_key = f"team:{team_id}"
         db.ensure_workspace(workspace_key)
         user = session.get("user") if isinstance(session.get("user"), dict) else {}
-        # Account sessions hold per-team data tokens only transiently; a new
-        # team starts with the token provided here (or the login token for
-        # legacy PingCode-token sessions), never with another team's token.
-        initial_token = token or (
-            "" if auth_kind == "user" else str(session.get("token") or "")
-        )
+        # The token resolved above (vault active token, pasted token, or the
+        # legacy PingCode session token) becomes this team's own credential.
+        initial_token = token
         sealed_payload = {
             "token": initial_token,
             "base_url": str(session.get("base_url") or default_base_url()),
@@ -1308,11 +1641,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # never created with a dead credential; the login token of a PingCode
         # session was already validated during login and only needs probing.
         permission_checks: list[dict[str, Any]] = []
-        if token:
+        if token and source_token_id == "":
+            # A pasted token is validated up front; vault tokens were already
+            # validated when bound.
             await fetch_catalog(sealed_payload)
             async with new_client(sealed_payload) as client:
                 permission_checks = await probe_token_permissions(client)
-        elif initial_token:
+        elif token:
             async with new_client(sealed_payload) as client:
                 permission_checks = await probe_token_permissions(client)
         sealed = cipher.encrypt(json.dumps(sealed_payload, ensure_ascii=False))
@@ -1326,13 +1661,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             sealed,
             str(user.get("id") or ""),
             str(user.get("name") or ""),
+            source_token_id,
         )
         if session.get("user_id"):
             db.ensure_team_owner(team_id, str(session["user_id"]))
-        if initial_token:
+        if token:
             db.save_team_token_meta(
                 team_id,
-                body.token_expires_at if token else "",
+                expires if (token != str(session.get("token") or "")) else "",
                 confirmed_permission_labels(permission_checks),
             )
         payload = {**sealed_payload, "active_team_id": team_id}
@@ -2158,6 +2494,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "updated_at": doc["updated_at"],
             "updated_by_id": doc["updated_by_id"],
             "updated_by_name": doc["updated_by_name"],
+            "locked_by_id": doc.get("locked_by_id") or "",
+            "locked_by_name": doc.get("locked_by_name") or "",
+            "locked_at": float(doc.get("locked_at") or 0),
             "is_owner": bool(viewer_user_id) and doc["owner_id"] == viewer_user_id,
         }
 
@@ -2196,6 +2535,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if not expected or not hmac.compare_digest(supplied, expected):
             raise AppError(403, "CSRF_INVALID", "请求校验失败，请刷新页面后重试。")
 
+    def ensure_whiteboard_unlocked(doc: dict[str, Any]) -> None:
+        if doc.get("locked_by_id"):
+            raise AppError(
+                423,
+                "WHITEBOARD_LOCKED",
+                f"白板已被「{doc.get('locked_by_name') or '其他用户'}」锁定，当前全员只读；请让锁定人解锁后再编辑。",
+            )
+
     def ensure_doc_visible(doc: dict[str, Any] | None, session: dict[str, Any]) -> dict[str, Any]:
         if doc is None or doc["workspace_key"] != session["workspace_key"]:
             raise AppError(404, "WHITEBOARD_NOT_FOUND", "白板不存在或已被删除。")
@@ -2227,6 +2574,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         user_id = session_user_id(session)
         user_name = session_user_name(session) or "访客"
         existing = db.find_team_whiteboard(workspace_key, target)
+        if existing is not None:
+            ensure_whiteboard_unlocked(existing)
         if existing is None:
             if int(body.base_version) != 0:
                 raise AppError(
@@ -2352,6 +2701,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         session: dict[str, Any] = Depends(whiteboard_view_session),
     ) -> dict[str, Any]:
         doc = ensure_doc_visible(db.get_whiteboard_doc(doc_id), session)
+        ensure_whiteboard_unlocked(doc)
         ensure_whiteboard_csrf(request, session)
         scene = validate_whiteboard_scene(body)
         user_id = session_user_id(session)
@@ -2384,6 +2734,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         session: dict[str, Any] = Depends(current_session),
     ) -> dict[str, Any]:
         doc = ensure_doc_visible(db.get_whiteboard_doc(doc_id), session)
+        ensure_whiteboard_unlocked(doc)
         user_id = session_user_id(session)
         if doc["kind"] != "personal" or doc["owner_id"] != user_id:
             raise AppError(403, "WHITEBOARD_FORBIDDEN", "只有白板创建者可以修改名称或共享设置。")
@@ -2400,11 +2751,55 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         session: dict[str, Any] = Depends(current_session),
     ) -> dict[str, Any]:
         doc = ensure_doc_visible(db.get_whiteboard_doc(doc_id), session)
+        ensure_whiteboard_unlocked(doc)
         user_id = session_user_id(session)
         if doc["kind"] != "personal" or doc["owner_id"] != user_id:
             raise AppError(403, "WHITEBOARD_FORBIDDEN", "只有白板创建者可以删除这张白板。")
         db.delete_whiteboard_doc(doc_id)
         return {"ok": True}
+
+    @app.post("/api/whiteboards/{doc_id}/lock")
+    async def lock_whiteboard_doc(
+        doc_id: str,
+        body: WhiteboardLockUpdate,
+        request: Request,
+        session: dict[str, Any] = Depends(whiteboard_view_session),
+    ) -> dict[str, Any]:
+        """Freeze a whiteboard for everyone (SM for team boards, owner for personal)."""
+
+        supplied = request.headers.get("x-csrf-token", "")
+        expected = str(session.get("csrf") or "")
+        if not expected or not hmac.compare_digest(supplied, expected):
+            raise AppError(403, "CSRF_INVALID", "请求校验失败，请刷新页面后重试。")
+        doc = ensure_doc_visible(db.get_whiteboard_doc(doc_id), session)
+        if doc["kind"] == "personal":
+            if doc["owner_id"] != session_user_id(session):
+                raise AppError(403, "WHITEBOARD_FORBIDDEN", "只有白板创建者可以锁定或解锁。")
+        else:
+            if not can_manage_workspace(session):
+                raise AppError(403, "WHITEBOARD_FORBIDDEN", "只有团队创建者可以锁定或解锁团队白板。")
+        updated = db.set_whiteboard_lock(
+            doc_id,
+            body.locked,
+            session_user_id(session),
+            session_user_name(session) or "",
+        )
+        assert updated is not None
+        room = (
+            f"doc:{updated['id']}"
+            if updated["kind"] == "personal"
+            else f"team:{updated['workspace_key']}:{updated['quarter']}"
+        )
+        await app.state.whiteboard_hub.broadcast(
+            room,
+            {
+                "type": "lock",
+                "locked": bool(updated.get("locked_by_id")),
+                "locked_by_name": updated.get("locked_by_name") or "",
+                "doc_id": updated["id"],
+            },
+        )
+        return {"board": whiteboard_doc_public(updated, session_user_id(session))}
 
     # ------------------------------------------------- whiteboard realtime (R9e)
     def ws_session_payload(websocket: WebSocket) -> dict[str, Any] | None:

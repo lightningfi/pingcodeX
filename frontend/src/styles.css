@@ -10694,3 +10694,189 @@ a.source-ticket-chip:hover {
 .board-card-link .btn {
   white-space: nowrap;
 }
+
+/* ===== Registration / account & token vault / whiteboard lock ===== */
+.auth-links {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+.auth-link {
+  color: #2f7560;
+  font-size: 12px;
+  text-decoration: none;
+}
+
+.auth-link:hover {
+  text-decoration: underline;
+}
+
+.auth-link.is-muted {
+  color: #8a968f;
+}
+
+.register-roles {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.register-role {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 12px;
+  border: 1px solid var(--line, #d9e3dd);
+  border-radius: 12px;
+  background: transparent;
+  cursor: pointer;
+  text-align: left;
+  color: inherit;
+  font: inherit;
+}
+
+.register-role.is-active {
+  border-color: #2f7560;
+  background: rgba(47, 117, 96, 0.07);
+}
+
+.register-role strong {
+  font-size: 13px;
+}
+
+.register-role span {
+  font-size: 11.5px;
+  color: #56645d;
+  line-height: 1.45;
+}
+
+.role-choice-register .role-choice-icon {
+  background: #f4efe4;
+  color: #8a6d1f;
+}
+
+.my-token-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.my-token-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--line, #d9e3dd);
+  border-radius: 10px;
+}
+
+.my-token-card.is-active {
+  border-color: #2f7560;
+  background: rgba(47, 117, 96, 0.05);
+}
+
+.my-token-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+}
+
+.my-token-head strong {
+  color: #2f7560;
+}
+
+.my-token-expiry.is-soon {
+  color: #b4592c;
+}
+
+.my-token-perms {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.my-token-foot {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  color: #8a968f;
+  font-size: 11.5px;
+}
+
+.team-token-meta.is-inline {
+  margin: 0;
+}
+
+.team-token-warning {
+  color: #b4592c;
+}
+
+.account-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.admin-user-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.admin-user-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--line, #d9e3dd);
+  border-radius: 10px;
+}
+
+.admin-user-row strong {
+  font-size: 12.5px;
+}
+
+.admin-user-row .field-help {
+  margin: 2px 0 0;
+}
+
+.admin-user-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.admin-user-actions select {
+  height: 30px;
+  font-size: 12px;
+}
+
+.whiteboard-lock-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  background: rgba(255, 255, 255, 0.82);
+  color: #1f2b26;
+  text-align: center;
+  pointer-events: auto;
+}
+
+.whiteboard-lock-overlay strong {
+  font-size: 15px;
+}
+
+.whiteboard-lock-overlay span {
+  color: #56645d;
+  font-size: 12px;
+}

@@ -687,3 +687,18 @@ Authorization: Bearer {access_token}
 - `PUT /api/teams/{team_id}/credential` 请求新增可选 `token_expires_at`；成功后同样记录令牌元数据。
 - `team_public`（`/api/teams`、`/api/teams/resolve`、切换/创建响应中的 `active_team`）对 `can_manage` 查看者新增 `token_expires_at: string`、`token_permissions: string[]`、`token_checked_at: number`；其他查看者不含这些字段。
 - 白板接口鉴权收紧：匿名团队视图访问 `GET/PUT /api/whiteboard`、`GET /api/whiteboards`、`GET/PUT /api/whiteboards/{id}` 返回 `401 WHITEBOARD_LOGIN_REQUIRED`；`WS /api/ws/whiteboard` 拒绝匿名连接（4401）。分享链接 `GET /api/teams/resolve`、`GET /api/board`（含 `/team/<团队名>` 所需的解析）行为不变。
+
+### 1.6.6 注册、令牌库与白板锁定（2027-01-02）
+
+| 接口 | 说明 |
+| --- | --- |
+| `POST /api/auth/register` | 开放注册 `{username,password,display_name?,role:"member"\|"scrum_master"}` → 自动登录；重名 `409 USERNAME_TAKEN`；限速 `429 RATE_LIMITED` |
+| `GET/POST /api/my/tokens` | 个人令牌库列表 / 绑定新令牌（新令牌自动生效并同步所有引用它的团队，响应含 `synced_teams` 与权限探测结果） |
+| `DELETE /api/my/tokens/{id}` | 删除历史令牌；生效令牌 `409 TOKEN_DELETE_FORBIDDEN` |
+| `PUT /api/my/profile` / `PUT /api/my/password` | 修改显示名 / 修改密码（旧密码校验） |
+| `POST /api/whiteboards/{doc_id}/lock` | `{locked:boolean}`；团队板仅团队创建者、个人板仅 owner；锁定后全员编辑返回 `423 WHITEBOARD_LOCKED` |
+| `GET /api/admin/users`、`PUT /api/admin/users/{id}`、`POST /api/admin/users/{id}/password-reset`、`POST /api/admin/teams/{id}/takeover` | 应急账号专属（`403 ADMIN_REQUIRED`）：用户列表 / 角色·停用 / 一次性密码重置 / 团队接管 |
+
+- `GET /api/session` 新增 `role`（`member`/`scrum_master`）与 `is_platform_admin`。
+- `POST /api/teams`：成员角色 `403 TEAM_CREATE_FORBIDDEN`；未带 `token` 时自动使用操作者生效令牌（无生效令牌且非旧 PAT 会话 → `422 TEAM_TOKEN_REQUIRED`）。
+- PingCode PAT 登录（`POST /api/setup/connect`、`POST /api/session`）后端保留兼容，前端入口已下线。

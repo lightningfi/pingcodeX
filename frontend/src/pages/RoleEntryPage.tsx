@@ -173,62 +173,60 @@ export function RoleEntryPage({
               type="button"
               className="role-choice role-choice-account"
               data-testid="entry-account-login"
-              onClick={() => navigate(session.authenticated ? "/teams" : "/login")}
+              onClick={() =>
+                navigate(session.authenticated ? "/teams" : "/login")
+              }
             >
               <span className="role-choice-icon">
                 <UserRound size={24} aria-hidden="true" />
               </span>
               <span className="role-choice-copy">
                 <span className="role-choice-head">
-                  <strong>{session.authenticated ? "管理团队" : "账号登录"}</strong>
+                  <strong>{session.authenticated ? "进入工作台" : "登录"}</strong>
                   <em>
                     {session.authenticated
                       ? "选择团队"
                       : session.login_methods?.ldap
-                        ? "LDAP / AD · 本地管理员"
-                        : "本地管理员"}
+                        ? "账号密码 · LDAP / AD"
+                        : "账号密码"}
                   </em>
                 </span>
                 <span className="role-choice-desc">
-                  使用企业 LDAP / AD 域账号（或本地应急管理员）登录，管理团队、配置数据源令牌、项目映射与白板；
-                  团队成员仍无需登录，直接打开团队看板链接。
+                  登录后管理团队：Scrum Master 可绑定 PingCode 令牌（一次绑定，建团队自动使用）、
+                  配置映射与白板；成员可协作编辑规划白板。
                 </span>
                 <span className="role-choice-foot">
-                  {session.authenticated ? "进入团队列表" : "使用账号登录"}
+                  {session.authenticated ? "选择团队" : "账号登录"}
                   <ArrowRight size={15} aria-hidden="true" />
                 </span>
               </span>
             </button>
-            <button
-              type="button"
-              className="role-choice role-choice-master"
-              data-testid="entry-scrum-master"
-              onClick={enterScrumMaster}
-            >
-              <span className="role-choice-icon">
-                <Settings2 size={24} aria-hidden="true" />
-              </span>
-              <span className="role-choice-copy">
-                <span className="role-choice-head">
-                  <strong>Scrum Master（PingCode 令牌）</strong>
-                  <em>{configured ? (session.authenticated ? "选择团队" : "令牌登录") : "首次配置"}</em>
+            {!session.authenticated ? (
+              <button
+                type="button"
+                className="role-choice role-choice-register"
+                data-testid="entry-register"
+                onClick={() => navigate("/register")}
+              >
+                <span className="role-choice-icon">
+                  <Sparkles size={24} aria-hidden="true" />
                 </span>
-                <span className="role-choice-desc">
-                  使用 PingCode 个人访问令牌登录（兼容旧入口与首次初始化）：选择团队后进入工作台，
-                  或配置该团队自己的个人令牌、任务关系、交付关系来源、白板和数据刷新。
+                <span className="role-choice-copy">
+                  <span className="role-choice-head">
+                    <strong>注册账号</strong>
+                    <em>Scrum Master / 成员</em>
+                  </span>
+                  <span className="role-choice-desc">
+                    自助注册并选择角色：Scrum Master 建团队需绑定自己的 PingCode 令牌；
+                    成员登录后可协作编辑规划白板（只看计划无需注册）。
+                  </span>
+                  <span className="role-choice-foot">
+                    创建账号
+                    <ArrowRight size={15} aria-hidden="true" />
+                  </span>
                 </span>
-                <span className="role-choice-foot">
-                  {configured
-                    ? session.authenticated
-                      ? "选择团队"
-                      : "登录并选择团队"
-                    : shared.available
-                      ? "继续首次配置"
-                      : "连接令牌并创建团队"}
-                  <ArrowRight size={15} aria-hidden="true" />
-                </span>
-              </span>
-            </button>
+              </button>
+            ) : null}
           </div>
 
           <div className="role-member-card" data-testid="member-direct-hint">

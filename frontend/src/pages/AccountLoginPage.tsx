@@ -73,7 +73,7 @@ export function AccountLoginPage({
           <Brand light />
           <span className="hero-env-chip">
             <LockKeyhole size={13} aria-hidden="true" />
-            {ldapEnabled ? "LDAP / AD 账号 · 仅用于管理" : "本地管理员账号 · 仅用于管理"}
+            {ldapEnabled ? "LDAP / AD 账号 · 账号密码登录" : "账号密码登录"}
           </span>
         </div>
         <div className="login-hero-copy">
@@ -173,6 +173,14 @@ export function AccountLoginPage({
                 disabled={submitting}
               />
             </div>
+          <div className="auth-links">
+            <Link to="/register" className="auth-link" data-testid="goto-register">
+              还没有账号？注册（可选 Scrum Master / 成员）
+            </Link>
+            <span className="auth-link is-muted">
+              忘记密码：由系统应急账号在「账号与令牌 → 用户管理」重置
+            </span>
+          </div>
             <button
               type="submit"
               className="btn btn-primary btn-block"

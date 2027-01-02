@@ -301,6 +301,31 @@ export interface SessionBase {
   lan_addresses?: string[];
   login_methods?: LoginMethods;
   auth_kind?: string;
+  role?: string;
+  is_platform_admin?: boolean;
+}
+
+export interface MyToken {
+  id: string;
+  base_url: string;
+  expires_at: string;
+  permissions: string[];
+  checked_at: number;
+  is_active: boolean;
+  created_at: number;
+}
+
+export interface AdminUserRecord {
+  id: string;
+  username: string;
+  display_name: string;
+  email: string;
+  source: string;
+  role: string;
+  status: string;
+  is_platform_admin: boolean;
+  created_at: number;
+  last_login_at: number | null;
 }
 
 export interface AnonymousSession extends SessionBase {
@@ -508,6 +533,9 @@ export interface WhiteboardBoard {
   shared?: boolean;
   is_owner?: boolean;
   created_at?: number;
+  locked_by_id?: string;
+  locked_by_name?: string;
+  locked_at?: number;
 }
 
 export interface WhiteboardDocMeta {

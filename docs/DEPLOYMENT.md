@@ -291,3 +291,9 @@ python -m pip download --only-binary=:all: --no-deps \
 | Docker 构建拉不到基础镜像 | 在内网先 `docker load` 基础镜像，使用 `Dockerfile.offline` 或直接导入预构建镜像 tar |
 
 日志输出到进程标准输出/错误（uvicorn）。Traceboard 不记录 PAT、Authorization Header 或含令牌的请求体。
+
+### 注册、角色与令牌库（2027-01-02 起）
+
+- **自助注册**：首页「注册」创建账号并选择角色（Scrum Master / 成员），注册即用；登录/注册接口按来源 IP 限速。
+- **PingCode 令牌登录入口已下线**：升级后首次启动会把历史 PAT 建立的团队所有者迁移为本地密码账号，随机初始密码追加写入 `data/legacy-account-passwords.txt`（请通知本人登录后立即修改）。
+- **令牌库**：Scrum Master 在「账号与令牌」绑定令牌（记录有效期与权限探测）；更新令牌会同步替换所有引用它的团队凭据，无需逐团队更新。

@@ -17,6 +17,8 @@ import type {
   WhiteboardBoard,
   WhiteboardListResponse,
   WorkspaceSettings,
+  AdminUserRecord,
+  MyToken,
 } from "./types";
 
 export class ApiError extends Error {
@@ -140,6 +142,60 @@ export const api = {
     request<AuthSession>("/auth/login", {
       method: "POST",
       body: JSON.stringify({ username, password }),
+    }),
+  register: (payload: {
+    username: string;
+    password: string;
+    display_name?: string;
+    role: "member" | "scrum_master";
+  }) =>
+    request<AuthSession>("/auth/register", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  listMyTokens: () => request<{ tokens: MyToken[] }>("/my/tokens"),
+  bindMyToken: (token: string, expiresAt?: string) =>
+    request<{
+      token: MyToken;
+      synced_teams: number;
+      permission_checks: { key: string; label: string; ok: boolean; detail: string }[];
+    }>("/my/tokens", {
+      method: "POST",
+      body: JSON.stringify({ token, token_expires_at: expiresAt || "" }),
+    }),
+  deleteMyToken: (tokenId: string) =>
+    request<{ ok: boolean }>(`/my/tokens/${encodeURIComponent(tokenId)}`, {
+      method: "DELETE",
+    }),
+  updateMyProfile: (displayName: string) =>
+    request<{ user: { id: string; name: string; username: string; email: string | null } }>(
+      "/my/profile",
+      { method: "PUT", body: JSON.stringify({ display_name: displayName }) },
+    ),
+  changeMyPassword: (oldPassword: string, newPassword: string) =>
+    request<{ ok: boolean }>("/my/password", {
+      method: "PUT",
+      body: JSON.stringify({ old_password: oldPassword, new_password: newPassword }),
+    }),
+  adminListUsers: () => request<{ users: AdminUserRecord[] }>("/admin/users"),
+  adminUpdateUser: (userId: string, payload: { role?: string; status?: string }) =>
+    request<{ user: AdminUserRecord }>(`/admin/users/${encodeURIComponent(userId)}`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+  adminResetPassword: (userId: string) =>
+    request<{ username: string; password: string }>(
+      `/admin/users/${encodeURIComponent(userId)}/password-reset`,
+      { method: "POST" },
+    ),
+  adminTakeoverTeam: (teamId: string) =>
+    request<{ team: TeamSummary }>(`/admin/teams/${encodeURIComponent(teamId)}/takeover`, {
+      method: "POST",
+    }),
+  lockWhiteboard: (docId: string, locked: boolean) =>
+    request<{ board: WhiteboardBoard }>(`/whiteboards/${encodeURIComponent(docId)}/lock`, {
+      method: "POST",
+      body: JSON.stringify({ locked }),
     }),
   setupConnect: (token: string, baseUrl?: string) =>
     request<SetupConnectResponse>("/setup/connect", {

@@ -95,6 +95,7 @@ class Database:
                     token_expires_at TEXT NOT NULL DEFAULT '',
                     token_permissions TEXT NOT NULL DEFAULT '',
                     token_checked_at REAL NOT NULL DEFAULT 0,
+                    source_token_id TEXT NOT NULL DEFAULT '',
                     created_at REAL NOT NULL,
                     updated_at REAL NOT NULL
                 );
@@ -221,7 +222,10 @@ class Database:
                     created_at REAL NOT NULL,
                     updated_at REAL NOT NULL,
                     updated_by_id TEXT NOT NULL DEFAULT '',
-                    updated_by_name TEXT NOT NULL DEFAULT ''
+                    updated_by_name TEXT NOT NULL DEFAULT '',
+                    locked_by_id TEXT NOT NULL DEFAULT '',
+                    locked_by_name TEXT NOT NULL DEFAULT '',
+                    locked_at REAL NOT NULL DEFAULT 0
                 );
                 CREATE INDEX IF NOT EXISTS idx_whiteboard_docs_ws
                     ON whiteboard_docs(workspace_key, kind, quarter);
@@ -243,6 +247,7 @@ class Database:
                     external_id TEXT NOT NULL DEFAULT '',
                     password_hash TEXT NOT NULL DEFAULT '',
                     is_platform_admin INTEGER NOT NULL DEFAULT 0,
+                    role TEXT NOT NULL DEFAULT 'member',
                     status TEXT NOT NULL DEFAULT 'active',
                     created_at REAL NOT NULL,
                     updated_at REAL NOT NULL,
@@ -250,6 +255,20 @@ class Database:
                 );
                 CREATE INDEX IF NOT EXISTS idx_users_source_external
                     ON users(source, external_id);
+                CREATE TABLE IF NOT EXISTS user_tokens (
+                    id TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL,
+                    base_url TEXT NOT NULL DEFAULT '',
+                    token_sealed TEXT NOT NULL,
+                    expires_at TEXT NOT NULL DEFAULT '',
+                    permissions TEXT NOT NULL DEFAULT '',
+                    checked_at REAL NOT NULL DEFAULT 0,
+                    is_active INTEGER NOT NULL DEFAULT 0,
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_user_tokens_user
+                    ON user_tokens(user_id);
                 CREATE TABLE IF NOT EXISTS team_members (
                     team_id TEXT NOT NULL,
                     user_id TEXT NOT NULL,
@@ -292,6 +311,34 @@ class Database:
                 conn.execute(
                     "ALTER TABLE teams ADD COLUMN token_checked_at REAL NOT NULL DEFAULT 0"
                 )
+            if "source_token_id" not in team_columns:
+                conn.execute(
+                    "ALTER TABLE teams ADD COLUMN source_token_id TEXT NOT NULL DEFAULT ''"
+                )
+            user_columns = {
+                row[1] for row in conn.execute("PRAGMA table_info(users)").fetchall()
+            }
+            if "role" not in user_columns:
+                conn.execute("ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'member'")
+            conn.execute(
+                "UPDATE users SET role = 'scrum_master' WHERE is_platform_admin = 1"
+            )
+            doc_columns = {
+                row[1]
+                for row in conn.execute("PRAGMA table_info(whiteboard_docs)").fetchall()
+            }
+            if "locked_by_id" not in doc_columns:
+                conn.execute("ALTER TABLE whiteboard_docs ADD COLUMN locked_by_id TEXT NOT NULL DEFAULT ''")
+            if "locked_by_name" not in doc_columns:
+                conn.execute("ALTER TABLE whiteboard_docs ADD COLUMN locked_by_name TEXT NOT NULL DEFAULT ''")
+            if "locked_at" not in doc_columns:
+                conn.execute("ALTER TABLE whiteboard_docs ADD COLUMN locked_at REAL NOT NULL DEFAULT 0")
+            # Migration (roles): historical team owners become scrum masters.
+            conn.execute(
+                "UPDATE users SET role = 'scrum_master', updated_at = ? WHERE id IN ("
+                "SELECT DISTINCT user_id FROM team_members WHERE role IN ('owner', 'admin'))",
+                (time.time(),),
+            )
             conn.execute(
                 "UPDATE teams SET created_by_id = configured_by_id, "
                 "created_by_name = configured_by_name "
@@ -642,6 +689,7 @@ class Database:
         password_hash: str,
         display_name: str = "",
         is_platform_admin: bool = False,
+        role: str = "scrum_master",
         now: float | None = None,
     ) -> dict[str, Any]:
         now = now if now is not None else time.time()
@@ -652,8 +700,8 @@ class Database:
                 raise ValueError("username required")
             conn.execute(
                 "INSERT INTO users(id, username, username_norm, display_name, email, source, "
-                "external_id, password_hash, is_platform_admin, status, created_at, updated_at) "
-                "VALUES (?, ?, ?, ?, '', 'local', ?, ?, ?, 'active', ?, ?)",
+                "external_id, password_hash, is_platform_admin, role, status, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, '', 'local', ?, ?, ?, ?, 'active', ?, ?)",
                 (
                     user_id,
                     normalized,
@@ -662,6 +710,7 @@ class Database:
                     normalized,
                     password_hash,
                     int(bool(is_platform_admin)),
+                    role,
                     now,
                     now,
                 ),
@@ -710,6 +759,7 @@ class Database:
         display_name: str = "",
         email: str = "",
         is_platform_admin: bool = False,
+        role: str = "member",
         now: float | None = None,
     ) -> dict[str, Any]:
         """Find-or-create a user for an external identity (PingCode / LDAP)."""
@@ -740,8 +790,8 @@ class Database:
                 chosen = self._unique_username(conn, username or external or source, suffix=source)
                 conn.execute(
                     "INSERT INTO users(id, username, username_norm, display_name, email, source, "
-                    "external_id, password_hash, is_platform_admin, status, created_at, updated_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, '', ?, 'active', ?, ?)",
+                    "external_id, password_hash, is_platform_admin, role, status, created_at, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, '', ?, ?, 'active', ?, ?)",
                     (
                         user_id,
                         chosen,
@@ -751,6 +801,7 @@ class Database:
                         source,
                         external,
                         int(bool(is_platform_admin)),
+                        role,
                         now,
                         now,
                     ),
@@ -758,6 +809,123 @@ class Database:
         saved = self.get_user(user_id)
         assert saved is not None
         return saved
+
+    # ------------------------------------------------------------- user tokens
+    def list_user_tokens(self, user_id: str) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT id, user_id, base_url, expires_at, permissions, checked_at, "
+                "is_active, created_at, updated_at FROM user_tokens "
+                "WHERE user_id = ? ORDER BY is_active DESC, created_at DESC",
+                (user_id,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def get_user_token(self, token_id: str) -> dict[str, Any] | None:
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM user_tokens WHERE id = ?", (token_id,)
+            ).fetchone()
+        return dict(row) if row else None
+
+    def get_active_user_token(self, user_id: str) -> dict[str, Any] | None:
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM user_tokens WHERE user_id = ? AND is_active = 1 "
+                "ORDER BY created_at DESC LIMIT 1",
+                (user_id,),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def create_user_token(
+        self,
+        user_id: str,
+        base_url: str,
+        token_sealed: str,
+        expires_at: str = "",
+        permissions: list[str] | None = None,
+        checked_at: float = 0.0,
+        now: float | None = None,
+    ) -> dict[str, Any]:
+        """Insert a new token and make it the single active one for the user."""
+
+        now = now if now is not None else time.time()
+        token_id = "ut-" + uuid.uuid4().hex[:12]
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "UPDATE user_tokens SET is_active = 0, updated_at = ? WHERE user_id = ?",
+                (now, user_id),
+            )
+            conn.execute(
+                "INSERT INTO user_tokens(id, user_id, base_url, token_sealed, expires_at, "
+                "permissions, checked_at, is_active, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)",
+                (
+                    token_id,
+                    user_id,
+                    base_url,
+                    token_sealed,
+                    (expires_at or "").strip(),
+                    json.dumps(list(permissions or []), ensure_ascii=False),
+                    float(checked_at),
+                    now,
+                    now,
+                ),
+            )
+        row = self.get_user_token(token_id)
+        assert row is not None
+        return row
+
+    def delete_user_token(self, user_id: str, token_id: str) -> bool:
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT is_active FROM user_tokens WHERE id = ? AND user_id = ?",
+                (token_id, user_id),
+            ).fetchone()
+            if row is None or row["is_active"]:
+                return False
+            conn.execute("DELETE FROM user_tokens WHERE id = ?", (token_id,))
+        return True
+
+    def update_team_source_token(self, team_id: str, token_id: str, now: float | None = None) -> None:
+        now = now if now is not None else time.time()
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "UPDATE teams SET source_token_id = ?, updated_at = ? WHERE id = ?",
+                (token_id, now, team_id),
+            )
+
+    def list_teams_for_source_tokens(self, token_ids: list[str]) -> list[dict[str, Any]]:
+        if not token_ids:
+            return []
+        placeholders = ",".join("?" for _ in token_ids)
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                f"SELECT * FROM teams WHERE source_token_id IN ({placeholders})",
+                list(token_ids),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def update_user_role_status(
+        self,
+        user_id: str,
+        role: str | None = None,
+        status: str | None = None,
+        now: float | None = None,
+    ) -> dict[str, Any] | None:
+        now = now if now is not None else time.time()
+        with self._lock, self._connect() as conn:
+            if role is not None:
+                conn.execute(
+                    "UPDATE users SET role = ?, updated_at = ? WHERE id = ?",
+                    (role, now, user_id),
+                )
+            if status is not None:
+                conn.execute(
+                    "UPDATE users SET status = ?, updated_at = ? WHERE id = ?",
+                    (status, now, user_id),
+                )
+        return self.get_user(user_id)
 
     # ------------------------------------------------------------ team members
     def get_team_member_role(self, team_id: str, user_id: str) -> str | None:
@@ -855,6 +1023,7 @@ class Database:
         sealed_token: str,
         configured_by_id: str,
         configured_by_name: str,
+        source_token_id: str = "",
         now: float | None = None,
     ) -> None:
         now = now if now is not None else time.time()
@@ -863,8 +1032,8 @@ class Database:
                 "INSERT INTO teams("
                 "id, name, normalized_name, description, workspace_key, base_url, "
                 "sealed_token, configured_by_id, configured_by_name, created_by_id, "
-                "created_by_name, created_at, updated_at"
-                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "created_by_name, source_token_id, created_at, updated_at"
+                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     team_id,
                     name,
@@ -877,6 +1046,7 @@ class Database:
                     configured_by_name,
                     configured_by_id,
                     configured_by_name,
+                    source_token_id,
                     now,
                     now,
                 ),
@@ -1703,7 +1873,8 @@ class Database:
     # ------------------------------------------------- whiteboard documents (R10)
     _WB_META_COLS = (
         "id, workspace_key, kind, quarter, owner_id, owner_name, shared, "
-        "title, version, created_at, updated_at, updated_by_id, updated_by_name"
+        "title, version, created_at, updated_at, updated_by_id, updated_by_name, "
+        "locked_by_id, locked_by_name, locked_at"
     )
 
     @staticmethod
@@ -1721,6 +1892,9 @@ class Database:
             "updated_at": row["updated_at"],
             "updated_by_id": row["updated_by_id"],
             "updated_by_name": row["updated_by_name"],
+            "locked_by_id": row["locked_by_id"],
+            "locked_by_name": row["locked_by_name"],
+            "locked_at": float(row["locked_at"] or 0),
         }
 
     @classmethod
@@ -1887,6 +2061,30 @@ class Database:
                 "SELECT * FROM whiteboard_docs WHERE id = ?", (doc_id,)
             ).fetchone()
         return self._whiteboard_doc_full(row) if row else None
+
+    def set_whiteboard_lock(
+        self,
+        doc_id: str,
+        locked: bool,
+        user_id: str = "",
+        user_name: str = "",
+        now: float | None = None,
+    ) -> dict[str, Any] | None:
+        now = now if now is not None else time.time()
+        with self._lock, self._connect() as conn:
+            if locked:
+                conn.execute(
+                    "UPDATE whiteboard_docs SET locked_by_id = ?, locked_by_name = ?, "
+                    "locked_at = ?, updated_at = ? WHERE id = ?",
+                    (user_id, user_name, now, now, doc_id),
+                )
+            else:
+                conn.execute(
+                    "UPDATE whiteboard_docs SET locked_by_id = '', locked_by_name = '', "
+                    "locked_at = 0, updated_at = ? WHERE id = ?",
+                    (now, doc_id),
+                )
+        return self.get_whiteboard_doc(doc_id)
 
     def delete_whiteboard_doc(self, doc_id: str) -> bool:
         with self._lock, self._connect() as conn:

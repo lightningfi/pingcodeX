@@ -2270,3 +2270,343 @@ def test_team_token_meta_recorded_and_hidden_from_shared_viewers(client, monkeyp
     assert "token_permissions" not in public
     assert "token_expires_at" not in public
     assert "token_checked_at" not in public
+
+
+def test_registration_roles_and_member_restrictions(client, monkeypatch):
+    monkeypatch.setattr(main_module, "PingCodeClient", FakePingCodeClient)
+    base_url = "https://pingcode.corp.test"
+
+    sm = client.post(
+        "/api/auth/register",
+        json={
+            "username": "sm-wang",
+            "password": "password-123",
+            "display_name": "王SM",
+            "role": "scrum_master",
+        },
+    )
+    assert sm.status_code == 200, sm.text
+    body = sm.json()
+    assert body["role"] == "scrum_master"
+    assert body["auth_kind"] == "user"
+    sm_headers = {"X-CSRF-Token": body["csrf_token"]}
+
+    duplicate = client.post(
+        "/api/auth/register",
+        json={"username": "sm-wang", "password": "password-456", "role": "member"},
+    )
+    assert duplicate.status_code == 409
+    assert duplicate.json()["error"]["code"] == "USERNAME_TAKEN"
+
+    # SM binds a vault token, then creates a team without pasting it again.
+    bound = client.post(
+        "/api/my/tokens",
+        json={"token": FakePingCodeClient.valid_token, "token_expires_at": "2027-12-31"},
+        headers=sm_headers,
+    )
+    assert bound.status_code == 200, bound.text
+    assert bound.json()["token"]["is_active"] is True
+    assert "项目读取" in bound.json()["token"]["permissions"]
+
+    created = client.post(
+        "/api/teams", json={"name": "注册流程团队", "description": ""}, headers=sm_headers
+    )
+    assert created.status_code == 200, created.text
+    team = created.json()["active_team"]
+    assert team["token_expires_at"] == "2027-12-31"
+    sm_headers = {"X-CSRF-Token": created.json()["csrf_token"]}
+
+    # Member registration: cannot create teams, but can edit team whiteboards.
+    member = client.post(
+        "/api/auth/register",
+        json={"username": "member-li", "password": "password-123", "role": "member"},
+    )
+    assert member.status_code == 200, member.text
+    assert member.json()["role"] == "member"
+    member_headers = {"X-CSRF-Token": member.json()["csrf_token"]}
+
+    denied = client.post(
+        "/api/teams", json={"name": "成员团队", "description": ""}, headers=member_headers
+    )
+    assert denied.status_code == 403
+    assert denied.json()["error"]["code"] == "TEAM_CREATE_FORBIDDEN"
+
+    # Member opens the team via team context and collaborates on the whiteboard.
+    resolved = client.get(f"/api/teams/resolve?key={team['name']}")
+    assert resolved.status_code == 200
+    team_headers = {**member_headers, "X-Team-Key": team["id"]}
+    saved = client.put(
+        "/api/whiteboard",
+        json={
+            "title": "成员协作",
+            "scene": {"type": "excalidraw", "version": 2, "elements": [], "appState": {}, "files": {}},
+            "base_version": 0,
+            "quarter": "2026-Q4",
+        },
+        headers=team_headers,
+    )
+    assert saved.status_code == 200, saved.text
+
+
+def test_token_vault_binding_syncs_all_referencing_teams(client, monkeypatch):
+    monkeypatch.setattr(main_module, "PingCodeClient", FakePingCodeClient)
+    base_url = "https://pingcode.corp.test"
+    login = client.post(
+        "/api/auth/register",
+        json={"username": "vault-sm", "password": "password-123", "role": "scrum_master"},
+    )
+    headers = {"X-CSRF-Token": login.json()["csrf_token"]}
+
+    first = client.post(
+        "/api/my/tokens",
+        json={"token": FakePingCodeClient.valid_token, "token_expires_at": "2027-01-31"},
+        headers=headers,
+    )
+    assert first.status_code == 200, first.text
+    old_token_id = first.json()["token"]["id"]
+
+    created = client.post(
+        "/api/teams", json={"name": "同步团队A", "description": ""}, headers=headers
+    )
+    assert created.status_code == 200, created.text
+    team_a = created.json()["active_team"]
+    headers = {"X-CSRF-Token": created.json()["csrf_token"]}
+    created_b = client.post(
+        "/api/teams", json={"name": "同步团队B", "description": ""}, headers=headers
+    )
+    assert created_b.status_code == 200, created_b.text
+    team_b = created_b.json()["active_team"]
+    headers = {"X-CSRF-Token": created_b.json()["csrf_token"]}
+
+    listing = client.get("/api/my/tokens").json()["tokens"]
+    assert len(listing) == 1 and listing[0]["is_active"] is True
+
+    # Binding a NEW token makes it the only active one and syncs both teams.
+    second = client.post(
+        "/api/my/tokens",
+        json={"token": FakePingCodeClient.valid_token, "token_expires_at": "2028-06-30"},
+        headers=headers,
+    )
+    assert second.status_code == 200, second.text
+    assert second.json()["synced_teams"] == 2
+
+    listing = client.get("/api/my/tokens").json()["tokens"]
+    assert len(listing) == 2
+    active = [item for item in listing if item["is_active"]]
+    assert len(active) == 1 and active[0]["expires_at"] == "2028-06-30"
+
+    for team in (team_a, team_b):
+        row = client.app.state.db.get_team(team["id"])
+        assert row["token_expires_at"] == "2028-06-30"
+        assert row["source_token_id"] == active[0]["id"]
+
+    # Historical (inactive) tokens can be deleted; the active one cannot.
+    assert (
+        client.delete(f"/api/my/tokens/{old_token_id}", headers=headers).status_code
+        == 200
+    )
+    active_id = active[0]["id"]
+    assert (
+        client.delete(f"/api/my/tokens/{active_id}", headers=headers).status_code == 409
+    )
+
+
+def test_whiteboard_lock_freezes_everyone_until_unlock(client, monkeypatch):
+    monkeypatch.setattr(main_module, "PingCodeClient", FakePingCodeClient)
+    base_url = "https://pingcode.corp.test"
+    setup = client.post(
+        "/api/setup/connect",
+        json={"token": FakePingCodeClient.valid_token, "base_url": base_url},
+    )
+    assert setup.status_code == 200, setup.text
+    team_id = setup.json()["active_team"]["id"]
+    sm_headers = {"X-CSRF-Token": setup.json()["csrf_token"]}
+
+    scene = {"type": "excalidraw", "version": 2, "elements": [], "appState": {}, "files": {}}
+    saved = client.put(
+        "/api/whiteboard",
+        json={"title": "评审白板", "scene": scene, "base_version": 0, "quarter": "2026-Q4"},
+        headers=sm_headers,
+    )
+    assert saved.status_code == 200, saved.text
+    board_id = saved.json()["board"]["id"]
+
+    from fastapi.testclient import TestClient as _TC
+
+    member_client = _TC(client.app)
+    member = member_client.post(
+        "/api/auth/register",
+        json={"username": "lock-member", "password": "password-123", "role": "member"},
+    )
+    assert member.status_code == 200, member.text
+    member_headers = {
+        "X-CSRF-Token": member.json()["csrf_token"],
+        "X-Team-Key": team_id,
+    }
+
+    # Only the team SM can lock the team board.
+    denied = member_client.post(
+        f"/api/whiteboards/{board_id}/lock", json={"locked": True}, headers=member_headers
+    )
+    assert denied.status_code == 403
+    assert denied.json()["error"]["code"] == "WHITEBOARD_FORBIDDEN"
+
+    locked = client.post(
+        f"/api/whiteboards/{board_id}/lock", json={"locked": True}, headers=sm_headers
+    )
+    assert locked.status_code == 200, locked.text
+    assert locked.json()["board"]["locked_by_id"]
+    assert locked.json()["board"]["locked_at"] > 0
+
+    # Everyone is frozen, including the SM who locked it.
+    blocked = client.put(
+        "/api/whiteboard",
+        json={"title": "评审白板", "scene": scene, "base_version": 1, "quarter": "2026-Q4"},
+        headers=sm_headers,
+    )
+    assert blocked.status_code == 423, blocked.text
+    assert blocked.json()["error"]["code"] == "WHITEBOARD_LOCKED"
+    blocked_member = member_client.put(
+        "/api/whiteboard",
+        json={"title": "评审白板", "scene": scene, "base_version": 1, "quarter": "2026-Q4"},
+        headers=member_headers,
+    )
+    assert blocked_member.status_code == 423, blocked_member.text
+    assert blocked_member.json()["error"]["code"] == "WHITEBOARD_LOCKED"
+
+    # Members cannot unlock; the SM can, and editing resumes.
+    unlock_denied = member_client.post(
+        f"/api/whiteboards/{board_id}/lock", json={"locked": False}, headers=member_headers
+    )
+    assert unlock_denied.status_code == 403
+    unlocked = client.post(
+        f"/api/whiteboards/{board_id}/lock", json={"locked": False}, headers=sm_headers
+    )
+    assert unlocked.status_code == 200
+    assert unlocked.json()["board"]["locked_by_id"] == ""
+    resumed = client.put(
+        "/api/whiteboard",
+        json={"title": "评审白板", "scene": scene, "base_version": 1, "quarter": "2026-Q4"},
+        headers=sm_headers,
+    )
+    assert resumed.status_code == 200
+
+    # Personal boards: owner lock/unlock, others denied.
+    created = client.post("/api/whiteboards", json={"title": "个人板"}, headers=sm_headers)
+    personal_id = created.json()["board"]["id"]
+    other_lock = member_client.post(
+        f"/api/whiteboards/{personal_id}/lock", json={"locked": True}, headers=member_headers
+    )
+    assert other_lock.status_code == 403
+    self_lock = client.post(
+        f"/api/whiteboards/{personal_id}/lock", json={"locked": True}, headers=sm_headers
+    )
+    assert self_lock.status_code == 200
+    blocked = client.patch(
+        f"/api/whiteboards/{personal_id}",
+        json={"title": "改名"},
+        headers=sm_headers,
+    )
+    assert blocked.status_code == 423
+
+
+def test_account_settings_and_admin_fallback(client, monkeypatch):
+    monkeypatch.setattr(main_module, "PingCodeClient", FakePingCodeClient)
+    base_url = "https://pingcode.corp.test"
+
+    from fastapi.testclient import TestClient as _TC
+
+    admin_client = _TC(client.app)
+    admin = admin_client.post(
+        "/api/auth/login", json={"username": "admin", "password": "verify-admin-pass"}
+    )
+    if admin.status_code != 200:
+        settings = client.app.state.settings
+        stored = dict(
+            line.split("=", 1)
+            for line in (settings.data_dir / "admin-initial-password.txt")
+            .read_text(encoding="utf-8")
+            .splitlines()
+            if "=" in line
+        )
+        admin = admin_client.post(
+            "/api/auth/login", json={"username": "admin", "password": stored["password"]}
+        )
+    assert admin.status_code == 200, admin.text
+    admin_headers = {"X-CSRF-Token": admin.json()["csrf_token"]}
+
+    sm = client.post(
+        "/api/auth/register",
+        json={"username": "settings-sm", "password": "password-123", "role": "scrum_master"},
+    )
+    sm_headers = {"X-CSRF-Token": sm.json()["csrf_token"]}
+    sm_user_id = sm.json()["user"]["id"]
+
+    # Profile + password change on /api/my.
+    renamed = client.put(
+        "/api/my/profile", json={"display_name": "新名字"}, headers=sm_headers
+    )
+    assert renamed.status_code == 200, renamed.text
+    assert renamed.json()["user"]["name"] == "新名字"
+
+    wrong = client.put(
+        "/api/my/password",
+        json={"old_password": "nope", "new_password": "password-456"},
+        headers=sm_headers,
+    )
+    assert wrong.status_code == 401
+    changed = client.put(
+        "/api/my/password",
+        json={"old_password": "password-123", "new_password": "password-456"},
+        headers=sm_headers,
+    )
+    assert changed.status_code == 200, changed.text
+    assert client.delete("/api/session", headers=sm_headers).status_code == 200
+    relogin = client.post(
+        "/api/auth/login", json={"username": "settings-sm", "password": "password-456"}
+    )
+    assert relogin.status_code == 200
+
+    # Non-admins cannot touch admin endpoints.
+    forbidden = client.get("/api/admin/users", headers=sm_headers)
+    assert forbidden.status_code == 403
+    assert forbidden.json()["error"]["code"] == "ADMIN_REQUIRED"
+
+    users = admin_client.get("/api/admin/users", headers=admin_headers).json()["users"]
+    assert any(item["username"] == "settings-sm" for item in users)
+
+    promoted = admin_client.put(
+        f"/api/admin/users/{sm_user_id}",
+        json={"role": "member"},
+        headers=admin_headers,
+    )
+    assert promoted.status_code == 200
+    assert promoted.json()["user"]["role"] == "member"
+    admin_client.put(
+        f"/api/admin/users/{sm_user_id}", json={"role": "scrum_master"}, headers=admin_headers
+    )
+
+    reset = admin_client.post(
+        f"/api/admin/users/{sm_user_id}/password-reset", headers=admin_headers
+    )
+    assert reset.status_code == 200, reset.text
+    fresh_login = client.post(
+        "/api/auth/login",
+        json={"username": "settings-sm", "password": reset.json()["password"]},
+    )
+    assert fresh_login.status_code == 200
+
+    # Emergency takeover: admin becomes a manager of any team.
+    sm_headers = {"X-CSRF-Token": fresh_login.json()["csrf_token"]}
+    created = client.post(
+        "/api/teams",
+        json={"name": "待接管团队", "description": "", "token": FakePingCodeClient.valid_token},
+        headers=sm_headers,
+    )
+    assert created.status_code == 200, created.text
+    team_id = created.json()["active_team"]["id"]
+    takeover = admin_client.post(f"/api/admin/teams/{team_id}/takeover", headers=admin_headers)
+    assert takeover.status_code == 200, takeover.text
+    assert takeover.json()["team"]["can_manage"] is True
+    teams = {t["id"]: t for t in admin_client.get("/api/teams", headers=admin_headers).json()["teams"]}
+    assert teams[team_id]["can_manage"] is True

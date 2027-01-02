@@ -17,6 +17,8 @@ import { BoardPage } from "./pages/BoardPage";
 import { LinksPage } from "./pages/LinksPage";
 import { RoleEntryPage } from "./pages/RoleEntryPage";
 import { AccountLoginPage } from "./pages/AccountLoginPage";
+import { RegisterPage } from "./pages/RegisterPage";
+import { AccountPage } from "./pages/AccountPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { SetupPage } from "./pages/SetupPage";
 import { TeamPlanPage } from "./pages/TeamPlanPage";
@@ -120,6 +122,26 @@ function WorkspaceRoutes({
             onSessionRefresh={onSessionRefresh}
             onSessionExpired={onSessionExpired}
             dataRevision={dataRevision}
+          />
+        }
+      />
+      <Route
+        path="/whiteboard/:projectKey"
+        element={
+          <WhiteboardTeamRoute
+            session={session}
+            onSessionExpired={onSessionExpired}
+            dataRevision={dataRevision}
+          />
+        }
+      />
+      <Route
+        path="/account"
+        element={
+          <AccountPage
+            session={session}
+            onSessionExpired={onSessionExpired}
+            onSessionRefresh={onSessionRefresh}
           />
         }
       />
@@ -239,13 +261,18 @@ function AuthenticatedApp({
   const canManage = session.demo || session.can_manage;
   const directBoardView = location.pathname.startsWith("/board/");
   const readOnly = role === "developer" || !canManage || directBoardView;
-  const mustChooseTeam = !session.demo && !session.active_team;
+  const onboardingPath = ["/teams", "/account"].includes(location.pathname);
+  const mustChooseTeam = !session.demo && !session.active_team && !onboardingPath;
   const mustConfigure =
+    canManage &&
     !directBoardView &&
     !session.workspace.has_settings &&
     location.pathname !== "/settings" &&
-    location.pathname !== "/teams";
+    !onboardingPath;
   const managementPath = ["/whiteboard", "/links", "/settings"].includes(location.pathname);
+  const memberLockedPath =
+    session.role === "member" &&
+    (managementPath || location.pathname === "/team" || location.pathname === "/developer");
   return (
     <RefreshSyncProvider
       workspaceKey={workspaceKey}
@@ -261,10 +288,12 @@ function AuthenticatedApp({
       >
         {mustChooseTeam && location.pathname !== "/teams" ? (
           <Navigate to="/teams" replace />
+        ) : memberLockedPath ? (
+          <Navigate to="/teams" replace />
         ) : mustConfigure ? (
           <Navigate to="/settings" replace />
         ) : !canManage && managementPath ? (
-          <Navigate to="/team" replace />
+          <Navigate to="/teams" replace />
         ) : (
           <WorkspaceRoutes
             session={session}
@@ -283,6 +312,69 @@ function AuthenticatedApp({
  * request context to it, then renders TeamPlanPage. Works for anonymous
  * members and logged-in users alike.
  */
+/**
+ * 规划白板 by team name: resolves the team, pins the request context, then
+ * renders the (lazy) whiteboard. Logged-in members and SMs use this entry.
+ */
+function WhiteboardTeamRoute({
+  session,
+  onSessionExpired,
+  dataRevision,
+}: {
+  session: AuthSession;
+  onSessionExpired: (message: string) => void;
+  dataRevision: number;
+}) {
+  const { projectKey } = useParams();
+  const [phase, setPhase] = useState<"loading" | "ready" | "missing">("loading");
+  const [detail, setDetail] = useState("");
+  useEffect(() => {
+    let active = true;
+    setPhase("loading");
+    setTeamRequestContext(null);
+    api
+      .resolveTeam(projectKey || "")
+      .then((response) => {
+        if (!active) return;
+        setTeamRequestContext(response.team.id);
+        setPhase("ready");
+      })
+      .catch((err) => {
+        if (!active) return;
+        setTeamRequestContext(null);
+        setPhase("missing");
+        setDetail(err instanceof ApiError ? errorMessage(err, "") : "");
+      });
+    return () => {
+      active = false;
+      setTeamRequestContext(null);
+    };
+  }, [projectKey]);
+  if (phase === "loading") {
+    return <div className="state-card">正在加载团队白板…</div>;
+  }
+  if (phase === "missing") {
+    return (
+      <div className="state-card error-state" role="alert">
+        <span className="eyebrow">TEAM NOT FOUND</span>
+        <h2>未找到该团队</h2>
+        <p>{detail || "分享链接对应的团队不存在或已被删除，请向团队负责人确认链接。"}</p>
+      </div>
+    );
+  }
+  return (
+    <Suspense
+      fallback={<div className="state-card">正在加载规划白板…</div>}
+    >
+      <WhiteboardPage
+        session={session}
+        onSessionExpired={onSessionExpired}
+        dataRevision={dataRevision}
+      />
+    </Suspense>
+  );
+}
+
 function SharedTeamPlanRoute({
   session,
   onSessionRefresh,
@@ -592,6 +684,9 @@ export default function App() {
         onAuthenticated={handleAuthenticated}
       />
     );
+  }
+  if (location.pathname === "/register") {
+    return <RegisterPage onAuthenticated={handleAuthenticated} />;
   }
   if (location.pathname === "/setup") {
     return (

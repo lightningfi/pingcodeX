@@ -37,6 +37,14 @@ const SCRUM_MASTER_NAV = [
   { to: "/board", label: "追溯检查", icon: ListTree },
   { to: "/whiteboard", label: "规划白板", icon: LayoutDashboard },
   { to: "/settings", label: "数据源", icon: Settings2 },
+  { to: "/account", label: "账号与令牌", icon: KeyRound },
+];
+
+// Members get the team entry directory plus account settings; team
+// management, data sources and tokens are Scrum-Master-only.
+const MEMBER_NAV = [
+  { to: "/teams", label: "团队入口", icon: LayoutGrid },
+  { to: "/account", label: "账号设置", icon: KeyRound },
 ];
 
 // Shared viewers only get 团队计划 + 追溯检查; planning whiteboards are
@@ -137,13 +145,15 @@ export function AppShell({ session, role, readOnly = false, onLogout, children }
       ? "演示数据"
       : session.active_team?.name || session.base_url.replace(/^https?:\/\//, "")
     : sharedBaseUrl;
-  const navItems =
-    role === "developer"
+  const isMemberAccount = session.authenticated && session.role === "member" && !session.demo;
+  const navItems = isMemberAccount
+    ? MEMBER_NAV
+    : role === "developer"
       ? DEVELOPER_NAV
-      : readOnly
+      : readOnly || isGuest
         ? SCRUM_MASTER_READONLY_NAV
         : SCRUM_MASTER_NAV;
-  const homePath = role === "developer" ? "/developer" : "/team";
+  const homePath = isMemberAccount ? "/teams" : role === "developer" ? "/developer" : "/team";
 
   const handleLogout = async () => {
     if (loggingOut || !onLogout) return;
