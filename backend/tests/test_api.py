@@ -2610,3 +2610,79 @@ def test_account_settings_and_admin_fallback(client, monkeypatch):
     assert takeover.json()["team"]["can_manage"] is True
     teams = {t["id"]: t for t in admin_client.get("/api/teams", headers=admin_headers).json()["teams"]}
     assert teams[team_id]["can_manage"] is True
+
+
+def test_ws_realtime_allows_member_and_cross_team_sessions(app, client, monkeypatch):
+    """Members (no active team cookie) and SM deep links join the right room."""
+
+    from starlette.testclient import TestClient as StarletteTestClient
+
+    monkeypatch.setattr(main_module, "PingCodeClient", FakePingCodeClient)
+    base_url = "https://pingcode.corp.test"
+    setup = client.post(
+        "/api/setup/connect",
+        json={"token": FakePingCodeClient.valid_token, "base_url": base_url},
+    )
+    assert setup.status_code == 200, setup.text
+    team_id = setup.json()["active_team"]["id"]
+    sm_headers = {"X-CSRF-Token": setup.json()["csrf_token"]}
+    saved = client.put(
+        "/api/whiteboard",
+        json={
+            "title": "实时板",
+            "scene": {"type": "excalidraw", "version": 2, "elements": [], "appState": {}, "files": {}},
+            "base_version": 0,
+            "quarter": "2026-Q4",
+        },
+        headers=sm_headers,
+    )
+    assert saved.status_code == 200, saved.text
+
+    # Member account: cookie workspace is empty, joins via ?team=<id>.
+    member_client = StarletteTestClient(app)
+    member = member_client.post(
+        "/api/auth/register",
+        json={"username": "ws-member", "password": "password-123", "role": "member"},
+    )
+    assert member.status_code == 200, member.text
+
+    # SM deep link into the same team from ANOTHER team's cookie would also use
+    # ?team=; here a second member client plays the counterpart.
+    member2_client = StarletteTestClient(app)
+    member2 = member2_client.post(
+        "/api/auth/register",
+        json={"username": "ws-member2", "password": "password-123", "role": "member"},
+    )
+    assert member2.status_code == 200, member2.text
+
+    with client.websocket_connect(
+        "/api/ws/whiteboard?kind=team&quarter=2026-Q4&client=sm1"
+    ) as ws_sm, member_client.websocket_connect(
+        f"/api/ws/whiteboard?kind=team&quarter=2026-Q4&client=m1&team={team_id}"
+    ) as ws_m1, member2_client.websocket_connect(
+        f"/api/ws/whiteboard?kind=team&quarter=2026-Q4&client=m2&team={team_id}"
+    ) as ws_m2:
+        # Each join broadcasts one presence frame to everyone (including the
+        # joiner). Wait until every socket has seen the "3 members" frame that
+        # the last join produced.
+        for sock in (ws_sm, ws_m1, ws_m2):
+            for _ in range(6):
+                frame = sock.receive_json()
+                assert frame["type"] == "presence", frame
+                if len(frame["clients"]) == 3:
+                    break
+            else:
+                raise AssertionError("presence frame with 3 members not seen")
+
+        ws_sm.send_json(
+            {
+                "type": "elements",
+                "elements": [{"id": "relay-card", "type": "rectangle", "x": 1, "y": 2}],
+            }
+        )
+        got1 = ws_m1.receive_json()
+        got2 = ws_m2.receive_json()
+        assert got1["type"] == "elements" and got1["from"] == "sm1"
+        assert got1["elements"][0]["id"] == "relay-card"
+        assert got2["type"] == "elements" and got2["from"] == "sm1"
+        assert got2["elements"][0]["id"] == "relay-card"

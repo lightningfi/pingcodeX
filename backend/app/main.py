@@ -2803,18 +2803,48 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     # ------------------------------------------------- whiteboard realtime (R9e)
     def ws_session_payload(websocket: WebSocket) -> dict[str, Any] | None:
+        """Resolve the realtime room context for a logged-in visitor.
+
+        The cookie session alone may point at a different workspace than the
+        board being viewed (members have no active team; SMs can deep-link into
+        other teams), so the ``team`` / ``doc_id`` query params decide the
+        workspace. Anonymous visitors are still rejected.
+        """
+
         raw_cookie = websocket.cookies.get(COOKIE_NAME)
+        cookie_payload: dict[str, Any] | None = None
         if raw_cookie:
             row = db.get_session(hash_secret(raw_cookie))
             if row is not None:
                 try:
-                    payload = json.loads(cipher.decrypt(row["sealed"]))
+                    decoded = json.loads(cipher.decrypt(row["sealed"]))
                 except (AppError, json.JSONDecodeError, TypeError):
-                    payload = None
-                if isinstance(payload, dict) and payload.get("workspace_key"):
-                    return payload
-        # Whiteboards are management-only: anonymous shared viewers (team id
-        # query param or legacy shared workspace) must not join realtime rooms.
+                    decoded = None
+                if isinstance(decoded, dict) and (
+                    decoded.get("workspace_key") or decoded.get("user_id")
+                ):
+                    cookie_payload = decoded
+        if cookie_payload is None:
+            # Whiteboards are login-only; anonymous visitors never join rooms.
+            return None
+        kind = (websocket.query_params.get("kind") or "team").strip()
+        if kind == "personal":
+            doc = db.get_whiteboard_doc(websocket.query_params.get("doc_id") or "")
+            if doc is None or not personal_doc_visible(doc, str(cookie_payload.get("user_id") or "")):
+                return None
+            return {**cookie_payload, "workspace_key": doc["workspace_key"], "token": ""}
+        team_ref = (websocket.query_params.get("team") or "").strip()
+        if team_ref:
+            team = find_team_reference(team_ref)
+            if team is None:
+                return None
+            return {
+                **cookie_payload,
+                "workspace_key": team["workspace_key"],
+                "token": "",
+            }
+        if cookie_payload.get("workspace_key"):
+            return cookie_payload
         return None
 
     @app.websocket("/api/ws/whiteboard")
