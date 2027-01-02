@@ -94,6 +94,30 @@ powershell -ExecutionPolicy Bypass -File scripts\one-click.ps1
 6. 生产取消演示入口：将 `ALLOW_DEMO=false`。若需要演示/培训，可在内网隔离的测试实例单独开放。
 7. 首次打开首页只有 **Scrum Master** 入口：填入只读 PAT、校验权限，并配置默认团队的产品/研发项目/交付项目、工作项类型与交付关系来源后保存并同步。Scrum Master 登录后到顶部「团队」(`/teams`) 选择进入或 **配置数据源**，也可继续创建多个团队；每个团队的令牌、产品/项目映射、工作项类型、规划标准、交付关系来源、缓存、交付本地兼容关联与白板相互隔离。数据源中的交付关系来源可选：默认 `RND 特性关联`（读取 PingCode 标准「关联」）、`子工作项`（父子关系）、`本地手工关联`（兼容）。旧团队升级时如已有本地关联会自动补为本地模式以避免数据消失；新团队默认使用 PingCode 标准关联。进入某个团队的数据源设置页后，顶部会显示当前团队，右侧「连接信息」可单独更新该团队令牌；新团队需要独立选择项目并同步，不会继承其他团队的关联。团队成员不经过首页、也看不到团队选择，直接访问 `/board/<团队名称>` 即可匿名只读该团队看板。
 8. PAT 的“项目/产品数据读取”和 PingCode 的“个人身份读取（`access_token`）”是不同权限：`/v2/myself` 缺少身份权限时返回 403，不能单独用于首次登录或首次配置。此类数据令牌可由已登录的 Scrum Master 在团队「数据源与设置」中绑定；绑定后端即使用当前 SM 会话确认身份，并允许该令牌后续登录进入对应团队。若没有可用的旧 SM 令牌，请在 PingCode 创建 PAT 时补选个人身份/账号信息读取权限。
+### 账号登录（LDAP / AD 域账号 + 本地应急管理员）
+
+管理操作（建团队、配置数据源、令牌、映射、同步、白板等）现在支持账号登录；团队成员仍然匿名访问 `/board/<团队名>` 与 `/whiteboard`，无需账号。
+
+- **本地应急管理员**：首次启动自动创建（用户名 `TRACEBOARD_ADMIN_USERNAME`，默认 `admin`）。设置 `TRACEBOARD_ADMIN_PASSWORD` 时用该密码；未设置时会生成随机初始密码并写入 `<数据目录>/admin-initial-password.txt`（请登录后妥善保管或设置环境变量重置）。本地管理员是平台管理员，可管理全部团队，用于 LDAP 故障或首次配置兜底。
+- **LDAP / AD 登录**：设置以下环境变量后，登录页的「账号登录」会先校验本地账号，未命中则用域账号认证；首次登录自动在本地 `users` 表建档（`source=ldap`）。支持 AD / OpenLDAP 的服务账号搜索绑定，或直接用 UPN/DN 模板绑定：
+
+| 环境变量 | 说明 |
+| --- | --- |
+| `LDAP_SERVER_URL` | 必填，如 `ldaps://dc.corp.local:636`（也支持 `ldap://host:389` 配合 `LDAP_START_TLS=1`） |
+| `LDAP_BASE_DN` | 搜索根，如 `DC=corp,DC=local`（服务账号模式必填） |
+| `LDAP_BIND_DN` / `LDAP_BIND_PASSWORD` | 可选：只读服务账号，用于搜索用户 DN 后再用用户密码二次绑定验证；不填时改用 DNS 模板直连 |
+| `LDAP_USER_DN_TEMPLATE` | 无服务账号时使用，如 `{username}@corp.local` 或 `CN={username},OU=Users,DC=corp,DC=local` |
+| `LDAP_USER_FILTER` | 默认 `(|(sAMAccountName={username})(userPrincipalName={username}))`；`{username}` 会被自动转义 |
+| `LDAP_USERNAME_ATTR` / `LDAP_DISPLAY_NAME_ATTR` / `LDAP_EMAIL_ATTR` | 可选映射，默认 `sAMAccountName` / `displayName` / `mail` |
+| `LDAP_EXTERNAL_ID_ATTR` | 可选稳定唯一 ID 属性（如 `objectGUID`，字节值会转 hex）；默认用用户 DN |
+| `LDAP_REQUIRED_GROUP_DN` | 可选：只允许属于该 AD 组的账号登录（检查 `memberOf`） |
+| `LDAP_TLS_VERIFY` / `LDAP_CA_CERT` | 默认校验服务端证书（`true`）；自签证书可指定 CA 文件，或临时设 `LDAP_TLS_VERIFY=false` |
+| `LDAP_START_TLS` | `ldap://` 场景下启用 StartTLS，默认 `false` |
+| `LDAP_CONNECT_TIMEOUT_SECONDS` | 连接/接收超时，默认 `6` |
+
+- **数据源令牌与账号分离**：账号登录只确认「谁在管理」；每个团队的 PingCode 数据读取令牌仍单独保存、单独校验。账号用户新建团队时初始没有令牌，进入「数据源与设置」后页面会提示，并直接提供「更新本团队令牌」表单填写该团队自己的 PingCode PAT 后即可加载目录并同步。旧团队创建者会在升级启动时自动映射为 `pingcode` 来源用户并保留 owner 成员关系；登录的本地/LDAP 平台管理员可直接管理全部历史团队。
+- **LDAP 故障排查**：登录返回 `503 LDAP_UNAVAILABLE` 表示服务地址不可达、证书校验失败或服务账号绑定失败；返回 `401 INVALID_CREDENTIALS` 表示用户名/密码错误、账号被禁用或不在 `LDAP_REQUIRED_GROUP_DN` 允许的组内。可先用本地管理员登录确认服务本身正常。
+
 9. 计划看板默认周期按准备规则选择：真实团队在当前季度结束前 30 天内默认下一季度（例如 2026 年 12 月进入 2027-Q1），其他时间默认当前季度；可在页面周期选择器手动切换。交付项目的迭代从 `GET /v2/pjm/sprints` 同步，不需要手动输入每日工时/每周工作天数；Sprint 容量固定按迭代起止日期内的周一至周五 × 8h 自动计算。季度/ Sprint 检查会提示用户故事/任务未设置迭代、与期望迭代不一致或没有匹配迭代窗口，并给出期望迭代及窗口日期。升级后重新同步一次团队数据以填充迭代缓存。
 
 > 若未设置 `APP_SECRET_KEY`，服务会在数据目录生成 `.session_secret`，重启后会话和共享工作区令牌仍可用。但生产必须通过环境变量设置并妥善保护密钥，避免数据目录泄露导致会话与共享 PAT 风险。

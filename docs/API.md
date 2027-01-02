@@ -668,3 +668,15 @@ Authorization: Bearer {access_token}
 - PingCode 上游 401/403 响应的 `error.message` 现在包含：上游状态码、上游 `code`、上游原始 `message`、请求的接口路径、该接口对应的具体权限名称；`error.details` 固定包含 `upstream_status`、`upstream_code`、`upstream_message`、`endpoint`、`required_permission`。
 - `POST /api/session/team`：目标团队已存令牌经探测（`/v2/pjm/projects`、`/v2/ship/products`）返回 401/403 时，团队创建者切换进入该团队会改用当前会话令牌并将该令牌写回团队凭据（与之关联的遗留共享工作区同步更新）；其他情况保持团队各自凭据。
 - 团队级权限探测方法与「数据源设置页目录加载失败仍可更新本团队令牌」说明见 `RULES.md` 第 11 节。
+
+### 1.6.4 账号登录与用户接口（2027-01-02 用户体系）
+
+| 接口 | 说明 |
+| --- | --- |
+| `POST /api/auth/login` | body `{username, password}`：本地应急管理员或 LDAP/AD 域账号登录，成功返回 `AuthSession`（含 `auth_kind:"user"`、`user`、`csrf_token`、`active_team` 等）；本地密码错误或 LDAP 拒绝返回 `401 INVALID_CREDENTIALS`；LDAP 服务器/服务账号不可用返回 `503 LDAP_UNAVAILABLE`；账号停用 `403 USER_DISABLED` |
+| `GET /api/session`（匿名） | 响应新增 `login_methods: {local_admin: true, ldap: <是否配置 LDAP>, pingcode: true}` |
+| `GET /api/session`（已登录） | 响应新增 `login_methods` 与 `auth_kind`（`"user"` 或 `"pingcode"`） |
+
+- 团队权限改为按 `team_members(team_id, user_id, role)` 与 `users.is_platform_admin` 判定；`teams` 中历史 `created_by_id` 会迁移为 `source=pingcode` 用户的 `owner` 成员关系；`team_public.can_manage` 对平台管理员恒为 `true`。
+- 账号会话创建的团队初始数据令牌为空，需调用 `PUT /api/teams/{team_id}/credential` 绑定该团队 PingCode PAT；账号会话切换团队（`POST /api/session/team`）严格使用目标团队已存令牌，不跨团队回退/写入令牌。
+- LDAP/AD 配置为服务端环境变量（`LDAP_SERVER_URL`、`LDAP_BASE_DN`、`LDAP_BIND_DN`、`LDAP_BIND_PASSWORD`、`LDAP_USER_FILTER`、`LDAP_USER_DN_TEMPLATE`、`LDAP_REQUIRED_GROUP_DN`、`LDAP_TLS_VERIFY`、`LDAP_CA_CERT`、`LDAP_START_TLS` 等），详见 `DEPLOYMENT.md`。
