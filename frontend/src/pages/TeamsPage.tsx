@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import {
   CircleAlert,
   Copy,
@@ -52,6 +52,7 @@ export function TeamsPage({
   onAuthenticated,
 }: TeamsPageProps) {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { notify } = useToast();
   const [teams, setTeams] = useState<TeamSummary[]>([]);
   const [loading, setLoading] = useState(true);
@@ -137,6 +138,11 @@ export function TeamsPage({
 
   useEffect(() => {
     void load();
+    if (searchParams.get("create") === "1") {
+      openCreate();
+      setSearchParams({}, { replace: true });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [load]);
 
   const resetForm = () => {

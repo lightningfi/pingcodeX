@@ -35,6 +35,7 @@ export function AccountLoginPage({
 }: AccountLoginPageProps) {
   const navigate = useNavigate();
   const [mode, setMode] = useState<"login" | "register">(initialMode);
+  const [forgotOpen, setForgotOpen] = useState(false);
 
   // Login fields
   const [username, setUsername] = useState("");
@@ -55,6 +56,7 @@ export function AccountLoginPage({
   const switchMode = (next: "login" | "register") => {
     setMode(next);
     setError(null);
+    setForgotOpen(false);
   };
 
   const submitLogin = async (event: FormEvent) => {
@@ -340,9 +342,14 @@ export function AccountLoginPage({
                   前往注册
                 </button>
                 <span className="auth-inline-sep" />
-                <span className="auth-inline-muted" title="由系统应急账号在「账号与令牌 → 用户管理」重置">
+                <button
+                  type="button"
+                  className="auth-inline-link"
+                  data-testid="forgot-password"
+                  onClick={() => setForgotOpen((value) => !value)}
+                >
                   忘记密码
-                </span>
+                </button>
               </>
             ) : (
               <button
@@ -355,6 +362,16 @@ export function AccountLoginPage({
               </button>
             )}
           </div>
+
+          {forgotOpen ? (
+            <div className="auth-forgot-panel" role="status" data-testid="forgot-password-panel">
+              <strong>重置密码</strong>
+              <p>
+                本系统不通过邮箱自助找回。请联系管理员使用系统应急账号登录，在「我的令牌与账号设置 →
+                用户管理」中重置你的密码，再用新密码登录。登录后可自行修改显示名与密码。
+              </p>
+            </div>
+          ) : null}
 
           <div className="auth-alt">
             <span className="auth-alt-line" />

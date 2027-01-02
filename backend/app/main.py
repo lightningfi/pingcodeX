@@ -35,6 +35,8 @@ from .models import (
     AuthLogin,
     CurrentPeriodUpdate,
     LinkCreate,
+
+    MemberTeamSelect,
     PasswordChange,
     ProfileUpdate,
     RegisterRequest,
@@ -618,6 +620,35 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "login_methods": login_methods(),
         }
 
+    def member_team_id(payload: dict[str, Any]) -> str:
+        """The single team a regular member belongs to (empty if not yet chosen)."""
+
+        user_id = str(payload.get("user_id") or "")
+        if not user_id:
+            return ""
+        user_row = db.get_user(user_id)
+        if user_row is None:
+            return ""
+        return str(user_row.get("team_id") or "")
+
+    def is_regular_member(payload: dict[str, Any]) -> bool:
+        """True only for real registered member accounts.
+
+        Legacy PingCode PAT sessions (auth_kind="pingcode") carry no role field
+        and are Scrum Master compatibility entries, not regular members.
+        """
+
+        if str(payload.get("auth_kind") or "pingcode") != "user":
+            return False
+        if int(payload.get("is_platform_admin") or 0):
+            return False
+        return str(payload.get("role") or "") == "member"
+
+    def needs_team_selection(payload: dict[str, Any]) -> bool:
+        """Regular members must choose one team before entering the workspace."""
+
+        return is_regular_member(payload) and not member_team_id(payload)
+
     def session_public(payload: dict[str, Any]) -> dict[str, Any]:
         return {
             "authenticated": True,
@@ -636,6 +667,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "is_platform_admin": bool(payload.get("is_platform_admin")),
             "can_manage": can_manage_workspace(payload),
             "active_team": active_team_public(payload),
+            "member_team_id": member_team_id(payload),
+            "needs_team_selection": needs_team_selection(payload),
         }
 
     def set_session_cookie(response: Response, raw_token: str) -> None:
@@ -748,25 +781,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def whiteboard_view_session(
         session: dict[str, Any] = Depends(viewer_session),
     ) -> dict[str, Any]:
-        """Whiteboards are management-only: anonymous shared viewers get a clear 401.
+        """Planning whiteboards are visible to logged-in users and anonymous viewers.
 
-        Shared team links expose 团队计划 and 追溯检查 only; planning whiteboards
-        require a logged-in session (account or PingCode token).
+        Anonymous shared-link visitors get a read-only view; writes are blocked
+        by ``whiteboard_editor_session`` and realtime sends are blocked in the
+        WebSocket loop.
         """
 
-        if session.get("_shared_viewer"):
-            raise AppError(
-                401,
-                "WHITEBOARD_LOGIN_REQUIRED",
-                "规划白板仅对登录用户开放，请先使用账号或 PingCode 令牌登录。",
-            )
         return session
 
     def whiteboard_editor_session(
         request: Request, session: dict[str, Any] = Depends(whiteboard_view_session)
     ) -> dict[str, Any]:
-        """Logged-in team members may edit whiteboards (CSRF-protected)."""
+        """Only logged-in users may edit whiteboards (CSRF-protected)."""
 
+        if session.get("_shared_viewer"):
+            raise AppError(
+                401,
+                "WHITEBOARD_LOGIN_REQUIRED",
+                "匿名分享链接为只读，无法编辑规划白板；请登录后再协作编辑。",
+            )
         supplied = request.headers.get("x-csrf-token", "")
         expected = str(session.get("csrf") or "")
         if not expected or not hmac.compare_digest(supplied, expected):
@@ -810,10 +844,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     ) -> dict[str, Any]:
         user_public = public_user(user_row)
         team = db.get_team(team_id) if team_id else None
-        if team is None:
-            teams = db.list_user_teams(user_row["id"])
-            team = teams[0] if teams else None
         role = str(user_row.get("role") or "member")
+        if team is None:
+            if role == "member" and str(user_row.get("team_id") or ""):
+                team = db.get_team(str(user_row["team_id"]))
+            else:
+                teams = db.list_user_teams(user_row["id"])
+                team = teams[0] if teams else None
         platform_admin = bool(int(user_row.get("is_platform_admin") or 0))
         if team is not None:
             payload = team_session_payload(team)
@@ -1550,7 +1587,58 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/teams")
     def list_teams(session: dict[str, Any] = Depends(current_session)) -> dict[str, Any]:
         ensure_legacy_team()
-        return {"teams": [team_public(team, session) for team in db.list_teams()]}
+        user_id = str(session.get("user_id") or "")
+        user_row = db.get_user(user_id) if user_id else None
+        is_admin = bool(user_row and int(user_row.get("is_platform_admin") or 0))
+        if is_admin or session.get("demo"):
+            teams = db.list_teams()
+        elif is_regular_member(session):
+            bound = str(user_row.get("team_id") or "") if user_row else ""
+            team = db.get_team(bound) if bound else None
+            teams = [team] if team else []
+        else:
+            # Scrum Masters see only teams they created; isolation between SMs.
+            teams = [team for team in db.list_teams() if can_manage_team(team, session)]
+        return {"teams": [team_public(team, session) for team in teams]}
+
+    @app.post("/api/my/team")
+    def select_my_team(
+        body: MemberTeamSelect, session: dict[str, Any] = Depends(current_session)
+    ) -> JSONResponse:
+        """A regular member binds to one team (single-team membership)."""
+
+        user_row = require_login_user(session)
+        if not is_regular_member(session):
+            raise AppError(403, "MEMBER_ONLY", "只有成员角色需要选择所属团队。")
+        team = db.get_team(body.team_id)
+        if team is None:
+            raise AppError(404, "TEAM_NOT_FOUND", "团队不存在或已被删除。")
+        db.set_user_team(user_row["id"], team["id"])
+        payload = team_session_payload(team)
+        payload["user"] = session.get("user")
+        payload["user_id"] = user_row["id"]
+        payload["auth_kind"] = "user"
+        payload["role"] = "member"
+        payload["demo"] = False
+        return create_session_response(payload)
+
+    @app.get("/api/team-options")
+    def team_options(session: dict[str, Any] = Depends(current_session)) -> dict[str, Any]:
+        """Public summary of all teams so a member can choose which one to join."""
+
+        ensure_legacy_team()
+        return {
+            "teams": [
+                {
+                    "id": team["id"],
+                    "name": team["name"],
+                    "description": team["description"],
+                    "has_logo": bool(team.get("logo_mime")),
+                    "logo_updated_at": float(team.get("logo_updated_at") or 0),
+                }
+                for team in db.list_teams()
+            ]
+        }
 
     @app.get("/api/teams/resolve")
     def resolve_team(key: str = Query(min_length=1, max_length=120)) -> dict[str, Any]:
@@ -1566,9 +1654,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     ) -> JSONResponse:
         if session.get("demo"):
             raise AppError(409, "TEAM_SWITCH_DEMO_UNSUPPORTED", "演示工作区不参与团队切换。")
+        user_id = str(session.get("user_id") or "")
+        user_row = db.get_user(user_id) if user_id else None
+        is_admin = bool(user_row and int(user_row.get("is_platform_admin") or 0))
+        if is_regular_member(session):
+            raise AppError(403, "TEAM_SWITCH_FORBIDDEN", "成员只能进入自己所属的团队，不能切换团队。")
         team = db.get_team(body.team_id)
         if team is None:
             raise AppError(404, "TEAM_NOT_FOUND", "团队不存在或已被删除。")
+        if not is_admin and not session.get("demo") and not can_manage_team(team, session):
+            raise AppError(403, "TEAM_SWITCH_FORBIDDEN", "只能切换到自己创建的团队。")
         payload = team_session_payload(team)
         payload["user"] = session.get("user")
         payload["demo"] = False
@@ -1731,6 +1826,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if session.get("user_id"):
             payload["user_id"] = session.get("user_id")
             payload["auth_kind"] = auth_kind
+            payload["role"] = role
+            payload["is_platform_admin"] = is_platform_admin
         return create_session_response(payload)
 
     @app.put("/api/teams/{team_id}")
@@ -2880,10 +2977,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     decoded.get("workspace_key") or decoded.get("user_id")
                 ):
                     cookie_payload = decoded
-        if cookie_payload is None:
-            # Whiteboards are login-only; anonymous visitors never join rooms.
-            return None
         kind = (websocket.query_params.get("kind") or "team").strip()
+        team_ref = (websocket.query_params.get("team") or "").strip()
+        if cookie_payload is None:
+            # Anonymous shared-link viewers may join a team room read-only to
+            # receive live updates, but cannot send edits or cursors.
+            if kind == "team" and team_ref:
+                team = find_team_reference(team_ref)
+                if team is None:
+                    return None
+                return {
+                    "workspace_key": team["workspace_key"],
+                    "token": "",
+                    "_shared_viewer": True,
+                }
+            return None
         if kind == "personal":
             doc = db.get_whiteboard_doc(websocket.query_params.get("doc_id") or "")
             if doc is None or not personal_doc_visible(doc, str(cookie_payload.get("user_id") or "")):
@@ -2943,6 +3051,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             while True:
                 data = await websocket.receive_json()
                 if not isinstance(data, dict):
+                    continue
+                if session.get("_shared_viewer"):
+                    # Anonymous viewers are read-only: ignore their edits/cursors.
                     continue
                 if data.get("type") == "elements" and isinstance(data.get("elements"), list):
                     await hub.broadcast(

@@ -303,6 +303,8 @@ export interface SessionBase {
   auth_kind?: string;
   role?: string;
   is_platform_admin?: boolean;
+  member_team_id?: string;
+  needs_team_selection?: boolean;
 }
 
 export interface MyToken {
@@ -368,6 +370,14 @@ export interface SetupConnectResponse extends AuthSession {
 
 export interface TeamProjectRef extends ProjectRef {
   role: string;
+}
+
+export interface TeamOption {
+  id: string;
+  name: string;
+  description: string;
+  has_logo: boolean;
+  logo_updated_at: number;
 }
 
 export interface TeamSummary {

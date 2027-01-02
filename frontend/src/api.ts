@@ -19,6 +19,7 @@ import type {
   WorkspaceSettings,
   AdminUserRecord,
   MyToken,
+  TeamOption,
 } from "./types";
 
 export class ApiError extends Error {
@@ -218,6 +219,7 @@ export const api = {
       body: JSON.stringify({ token, base_url: baseUrl || null }),
     }),
   teams: () => request<{ teams: TeamSummary[] }>("/teams"),
+  listTeamOptions: () => request<{ teams: TeamOption[] }>("/team-options"),
   resolveTeam: (key: string) =>
     request<{ team: TeamSummary }>(`/teams/resolve?key=${encodeURIComponent(key)}`),
   createTeam: (payload: TeamPayload) =>
@@ -238,6 +240,11 @@ export const api = {
   deleteTeam: (teamId: string) =>
     request<{ ok: boolean }>(`/teams/${encodeURIComponent(teamId)}`, {
       method: "DELETE",
+    }),
+  selectMyTeam: (teamId: string) =>
+    request<AuthSession>("/my/team", {
+      method: "POST",
+      body: JSON.stringify({ team_id: teamId }),
     }),
   switchTeam: (teamId: string) =>
     request<AuthSession>("/session/team", {

@@ -1,18 +1,20 @@
-import { useState, type ReactNode } from "react";
-import { NavLink, useLocation } from "react-router-dom";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { NavLink, useLocation, useNavigate } from "react-router-dom";
 import {
   BookOpen,
   CalendarRange,
-  KeyRound,
+  ChevronDown,
   LayoutDashboard,
-  LayoutGrid,
   ListTree,
+  Loader2,
   LogOut,
+  Plus,
   Repeat2,
   Settings2,
   ShieldCheck,
   UserRound,
 } from "lucide-react";
+import { ApiError, api, errorMessage, setCsrfToken, setTeamRequestContext } from "../api";
 import { Brand } from "./Brand";
 import { RefreshProgressStrip } from "./RefreshSync";
 import { SidePanel } from "./SidePanel";
@@ -28,30 +30,33 @@ interface AppShellProps {
   role: WorkspaceRole;
   readOnly?: boolean;
   onLogout?: () => Promise<void>;
+  onSessionRefresh?: () => Promise<void>;
   children: ReactNode;
 }
 
+// Scrum Master: plan, traceability, whiteboard, data sources (team switch /
+// create and token binding live in the top team selector & data-source page).
 const SCRUM_MASTER_NAV = [
   { to: "/team", label: "团队计划", icon: CalendarRange },
-  { to: "/teams", label: "团队", icon: LayoutGrid },
   { to: "/board", label: "追溯检查", icon: ListTree },
   { to: "/whiteboard", label: "规划白板", icon: LayoutDashboard },
-  { to: "/settings", label: "数据源", icon: Settings2 },
-  { to: "/account", label: "账号与令牌", icon: KeyRound },
+  { to: "/settings", label: "配置数据源", icon: Settings2 },
 ];
 
-// Members get the team entry directory plus account settings; team
-// management, data sources and tokens are Scrum-Master-only.
+// Regular members: read-only plan/traceability, editable planning whiteboard.
+// Switching/creating teams, data sources, and account settings are hidden.
 const MEMBER_NAV = [
-  { to: "/teams", label: "团队入口", icon: LayoutGrid },
-  { to: "/account", label: "账号设置", icon: KeyRound },
-];
-
-// Shared viewers only get 团队计划 + 追溯检查; planning whiteboards are
-// management-only (login required).
-const SCRUM_MASTER_READONLY_NAV = [
   { to: "/team", label: "团队计划", icon: CalendarRange },
   { to: "/board", label: "追溯检查", icon: ListTree },
+  { to: "/whiteboard", label: "规划白板", icon: LayoutDashboard },
+];
+
+// Anonymous share-link viewers: read-only plan + traceability + whiteboard,
+// with no sign-in/sign-out controls.
+const READONLY_NAV = [
+  { to: "/team", label: "团队计划", icon: CalendarRange },
+  { to: "/board", label: "追溯检查", icon: ListTree },
+  { to: "/whiteboard", label: "规划白板", icon: LayoutDashboard },
 ];
 
 const DEVELOPER_NAV = [
@@ -129,40 +134,120 @@ function RulesContent() {
   );
 }
 
-export function AppShell({ session, role, readOnly = false, onLogout, children }: AppShellProps) {
+export function AppShell({
+  session,
+  role,
+  readOnly = false,
+  onLogout,
+  onSessionRefresh,
+  children,
+}: AppShellProps) {
   const location = useLocation();
+  const navigate = useNavigate();
   const [rulesOpen, setRulesOpen] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
+  const [teamMenuOpen, setTeamMenuOpen] = useState(false);
+  const [teamList, setTeamList] = useState<{ id: string; name: string }[] | null>(null);
+  const [teamBusy, setTeamBusy] = useState(false);
+  const [teamError, setTeamError] = useState<string | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
   const overrideTeam = useBrandOverrideTeam();
   const sessionTeam = session.authenticated ? session.active_team : null;
   const brandTeam = overrideTeam ?? sessionTeam ?? null;
-  const roleLabel =
-    role === "developer" ? "Developer" : readOnly ? "团队成员" : "Scrum Master";
   const isGuest = !session.authenticated;
+  const isMemberAccount = session.authenticated && session.role === "member" && !session.demo;
+  const isEmergencyAdmin = Boolean(session.authenticated && session.is_platform_admin);
+  const canSwitchTeams =
+    session.authenticated &&
+    !session.demo &&
+    (session.role === "scrum_master" || isEmergencyAdmin);
+  const roleLabel =
+    role === "developer"
+      ? "Developer"
+      : isGuest
+        ? "只读视图"
+        : isMemberAccount
+          ? "团队成员"
+          : "Scrum Master";
   const sharedBaseUrl = session.shared.base_url?.replace(/^https?:\/\//, "") || "共享工作区";
   const workspaceLabel = session.authenticated
     ? session.demo
       ? "演示数据"
       : session.active_team?.name || session.base_url.replace(/^https?:\/\//, "")
-    : sharedBaseUrl;
-  const isMemberAccount = session.authenticated && session.role === "member" && !session.demo;
+    : brandTeam?.name || sharedBaseUrl;
+
   const navItems = isMemberAccount
     ? MEMBER_NAV
     : role === "developer"
       ? DEVELOPER_NAV
-      : readOnly || isGuest
-        ? SCRUM_MASTER_READONLY_NAV
+      : isGuest || readOnly
+        ? READONLY_NAV
         : SCRUM_MASTER_NAV;
-  // The logo represents the current team context: clicking it returns to that
-  // team's plan (deep-link) or to the team directory, never to the global
-  // /team traceboard view that drops the selected team.
   const homePath = overrideTeam
     ? `/team/${encodeURIComponent(overrideTeam.name)}`
     : role === "developer"
       ? "/developer"
-      : session.authenticated && !session.demo
-        ? "/teams"
-        : "/team";
+      : "/team";
+
+  // Close the team dropdown on outside click or route change.
+  useEffect(() => {
+    setTeamMenuOpen(false);
+  }, [location.pathname]);
+  useEffect(() => {
+    if (!teamMenuOpen) return;
+    const onDown = (event: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(event.target as Node)) {
+        setTeamMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onDown);
+    return () => document.removeEventListener("mousedown", onDown);
+  }, [teamMenuOpen]);
+
+  const toggleTeamMenu = () => {
+    const next = !teamMenuOpen;
+    setTeamMenuOpen(next);
+    setTeamError(null);
+    if (next && canSwitchTeams) {
+      api
+        .teams()
+        .then((response) => setTeamList(response.teams))
+        .catch((err) => setTeamError(errorMessage(err, "读取团队列表失败。")));
+    }
+  };
+
+  const handleSwitchTeam = async (teamId: string) => {
+    if (teamBusy) return;
+    setTeamBusy(true);
+    setTeamError(null);
+    try {
+      const next = await api.switchTeam(teamId);
+      setCsrfToken(next.csrf_token);
+      setTeamRequestContext(null);
+      if (onSessionRefresh) await onSessionRefresh();
+      else window.location.href = "/team";
+      setTeamMenuOpen(false);
+      navigate("/team");
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        setTeamError("会话已过期，请重新登录。");
+      } else {
+        setTeamError(errorMessage(err, "切换团队失败。"));
+      }
+    } finally {
+      setTeamBusy(false);
+    }
+  };
+
+  const handleCreateTeam = () => {
+    setTeamMenuOpen(false);
+    navigate("/teams?create=1");
+  };
+
+  const handleOpenAccount = () => {
+    setTeamMenuOpen(false);
+    navigate("/account");
+  };
 
   const handleLogout = async () => {
     if (loggingOut || !onLogout) return;
@@ -178,22 +263,92 @@ export function AppShell({ session, role, readOnly = false, onLogout, children }
     <div className="app-shell top-shell">
       <header className="topbar">
         <div className="topbar-inner">
-          <NavLink
-            to={homePath}
-            className="topbar-brand"
-            aria-label={brandTeam ? `${brandTeam.name} 团队` : "Traceboard 计划检查"}
-          >
-            {brandTeam ? (
-              <>
-                <TeamLogo team={brandTeam} size={30} />
-                <span className="brand-copy">
-                  <strong data-testid="brand-team-name">{brandTeam.name}</strong>
-                </span>
-              </>
+          <div className="topbar-brand-wrap" ref={menuRef}>
+            {canSwitchTeams ? (
+              <button
+                type="button"
+                className="topbar-brand topbar-brand-button"
+                data-testid="team-switcher"
+                aria-expanded={teamMenuOpen}
+                onClick={toggleTeamMenu}
+              >
+                {brandTeam ? (
+                  <>
+                    <TeamLogo team={brandTeam} size={30} />
+                    <span className="brand-copy">
+                      <strong data-testid="brand-team-name">{brandTeam.name}</strong>
+                    </span>
+                  </>
+                ) : (
+                  <Brand compact />
+                )}
+                <ChevronDown size={15} aria-hidden="true" className="team-switcher-caret" />
+              </button>
             ) : (
-              <Brand compact />
+              <NavLink
+                to={homePath}
+                className="topbar-brand"
+                aria-label={brandTeam ? `${brandTeam.name} 团队` : "Traceboard 计划检查"}
+              >
+                {brandTeam ? (
+                  <>
+                    <TeamLogo team={brandTeam} size={30} />
+                    <span className="brand-copy">
+                      <strong data-testid="brand-team-name">{brandTeam.name}</strong>
+                    </span>
+                  </>
+                ) : (
+                  <Brand compact />
+                )}
+              </NavLink>
             )}
-          </NavLink>
+            {teamMenuOpen ? (
+              <div className="team-switcher-menu" data-testid="team-switcher-menu">
+                <div className="team-switcher-head">我的团队</div>
+                {teamError ? <div className="team-switcher-error">{teamError}</div> : null}
+                {teamList === null ? (
+                  <div className="team-switcher-empty">
+                    <Loader2 size={14} className="spin" aria-hidden="true" /> 读取中…
+                  </div>
+                ) : teamList.length === 0 ? (
+                  <div className="team-switcher-empty">还没有创建团队</div>
+                ) : (
+                  <div className="team-switcher-list">
+                    {teamList.map((team) => (
+                      <button
+                        key={team.id}
+                        type="button"
+                        className={`team-switcher-item ${team.id === sessionTeam?.id ? "is-active" : ""}`}
+                        data-testid={`team-switch-${team.id}`}
+                        disabled={teamBusy}
+                        onClick={() => void handleSwitchTeam(team.id)}
+                      >
+                        <span>{team.name}</span>
+                        {team.id === sessionTeam?.id ? <small>当前</small> : null}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                <button
+                  type="button"
+                  className="team-switcher-create"
+                  data-testid="team-create-entry"
+                  onClick={handleCreateTeam}
+                >
+                  <Plus size={15} aria-hidden="true" />
+                  创建团队
+                </button>
+                <button
+                  type="button"
+                  className="team-switcher-account"
+                  data-testid="team-account-entry"
+                  onClick={handleOpenAccount}
+                >
+                  数据源令牌
+                </button>
+              </div>
+            ) : null}
+          </div>
           <nav className="topnav" aria-label="主导航">
             {navItems.map((item) => {
               const Icon = item.icon;
@@ -223,46 +378,30 @@ export function AppShell({ session, role, readOnly = false, onLogout, children }
               <BookOpen size={15} aria-hidden="true" />
               校验口径
             </button>
-            {isGuest ? (
-              <NavLink
-                to="/"
-                className="topbar-help topbar-sm-login"
-                data-testid="sm-login"
-              >
-                <UserRound size={15} aria-hidden="true" />
-                登录 / 注册
-              </NavLink>
-            ) : null}
-            <div className="topbar-user">
-              {session.authenticated ? (
+            {session.authenticated ? (
+              <div className="topbar-user">
                 <span className={`avatar avatar-small ${avatarTone(session.user.id || session.user.name)}`}>
                   {initials(session.user.name)}
                 </span>
-              ) : (
-                <span className="avatar avatar-small role-avatar">
-                  {role === "developer" ? "DV" : "SM"}
-                </span>
-              )}
-              <div className="topbar-user-copy">
-                <strong>
-                  {session.authenticated ? session.user.name : readOnly ? `${roleLabel} 只读视图` : roleLabel}
-                </strong>
-                <small>{workspaceLabel}</small>
+                <div className="topbar-user-copy">
+                  <strong>{session.user.name}</strong>
+                  <small>{workspaceLabel}</small>
+                </div>
+                {onLogout ? (
+                  <button
+                    type="button"
+                    className="icon-btn topbar-logout"
+                    data-testid="logout-button"
+                    aria-label="退出登录"
+                    title="退出登录"
+                    disabled={loggingOut}
+                    onClick={handleLogout}
+                  >
+                    <LogOut size={17} aria-hidden="true" />
+                  </button>
+                ) : null}
               </div>
-              {session.authenticated && onLogout ? (
-                <button
-                  type="button"
-                  className="icon-btn topbar-logout"
-                  data-testid="logout-button"
-                  aria-label="退出登录"
-                  title="退出登录"
-                  disabled={loggingOut}
-                  onClick={handleLogout}
-                >
-                  <LogOut size={17} aria-hidden="true" />
-                </button>
-              ) : null}
-            </div>
+            ) : null}
           </div>
         </div>
       </header>

@@ -48,12 +48,12 @@ import {
 import { NodeInspector } from "../components/NodeInspector";
 import { useToast } from "../components/Toast";
 import type {
-  AuthSession,
   BoardResponse,
   PlanNode,
   Role,
   WhiteboardBoard,
   WhiteboardListResponse,
+  SessionInfo,
 } from "../types";
 import {
   ROLE_SHORT,
@@ -64,9 +64,13 @@ import {
 } from "../utils";
 
 interface WhiteboardPageProps {
-  session: AuthSession;
+  session: SessionInfo;
   onSessionExpired: (message: string) => void;
   dataRevision?: number;
+  /** Anonymous share-link viewers can see the board but cannot edit. */
+  readOnly?: boolean;
+  /** Team context passed by a deep-link route (team name or id). */
+  routeTeamKey?: string;
 }
 
 type SaveState = "idle" | "dirty" | "saving" | "saved" | "error" | "conflict";
@@ -734,6 +738,8 @@ export default function WhiteboardPage({
   session,
   onSessionExpired,
   dataRevision = 0,
+  readOnly = false,
+  routeTeamKey = "",
 }: WhiteboardPageProps) {
   const { notify } = useToast();
   const [loading, setLoading] = useState(true);
@@ -802,7 +808,7 @@ export default function WhiteboardPage({
       if (activeDoc.quarter) params.set("quarter", activeDoc.quarter);
     }
     const teamKey =
-      getTeamRequestContext() || (session.active_team ? session.active_team.id : "");
+      routeTeamKey || getTeamRequestContext() || ("active_team" in session && session.active_team ? session.active_team.id : "");
     if (teamKey) params.set("team", teamKey);
     let stopped = false;
     let retryTimer: number | null = null;
@@ -944,7 +950,7 @@ export default function WhiteboardPage({
         remoteApplyingTimerRef.current = null;
       }
     };
-  }, [activeDoc, clientId]);
+  }, [activeDoc, clientId, routeTeamKey]);
 
   const apiRef = useRef<ExcalidrawImperativeAPI | null>(null);
   const versionRef = useRef(0);
@@ -1072,7 +1078,7 @@ export default function WhiteboardPage({
       by: board?.locked_by_name || "",
       canUnlock: Boolean(
         board &&
-          (board.kind === "personal" ? board.is_owner : session.can_manage),
+          (board.kind === "personal" ? board.is_owner : Boolean(session.authenticated && session.can_manage)),
       ),
     });
     setSelectedCard(null);
@@ -1376,6 +1382,7 @@ export default function WhiteboardPage({
   persistRef.current = persist;
 
   const broadcastElements = useCallback((elements: readonly ExcalidrawElement[]) => {
+    if (readOnly) return;
     const socket = wsRef.current;
     if (!socket || socket.readyState !== WebSocket.OPEN) return;
     if (wsSendTimerRef.current) window.clearTimeout(wsSendTimerRef.current);
@@ -1391,13 +1398,14 @@ export default function WhiteboardPage({
         }
       }
     }, 60);
-  }, []);
+  }, [readOnly]);
 
   const broadcastPointer = useCallback(
     (payload: {
       pointer: { x: number; y: number; tool: "pointer" | "laser" };
       button: "down" | "up";
     }) => {
+      if (readOnly) return;
       const socket = wsRef.current;
       if (!socket || socket.readyState !== WebSocket.OPEN) return;
       const now = Date.now();
@@ -1409,7 +1417,7 @@ export default function WhiteboardPage({
         // ignore transient send errors
       }
     },
-    [],
+    [readOnly],
   );
 
   const handleExcalidrawChange = useCallback(
@@ -1954,6 +1962,7 @@ export default function WhiteboardPage({
             <Download size={16} aria-hidden="true" />
             导出场景
           </button>
+          {readOnly ? null : (
           <button
             type="button"
             className="btn btn-quiet"
@@ -1963,8 +1972,9 @@ export default function WhiteboardPage({
             <Columns3 size={16} aria-hidden="true" />
             添加 Scrum 列
           </button>
-          {activeDoc &&
-          (activeDoc.kind === "team" ? session.can_manage : docLock.canUnlock) ? (
+          )}
+          {!readOnly && activeDoc &&
+          (activeDoc.kind === "team" ? Boolean(session.authenticated && session.can_manage) : docLock.canUnlock) ? (
             <button
               type="button"
               className="btn btn-quiet"
@@ -1985,6 +1995,7 @@ export default function WhiteboardPage({
             <RefreshCw size={16} aria-hidden="true" />
             重新加载
           </button>
+          {readOnly ? null : (
           <button
             type="button"
             className="btn btn-primary"
@@ -1999,6 +2010,7 @@ export default function WhiteboardPage({
             )}
             {saveState === "saving" ? "保存中…" : "立即保存"}
           </button>
+          )}
         </div>
       </div>
 
@@ -2162,7 +2174,7 @@ export default function WhiteboardPage({
               </button>
             </span>
           ))}
-          {session.authenticated ? (
+          {session.authenticated && !readOnly ? (
             <button
               type="button"
               className="btn btn-quiet btn-small"
@@ -2394,7 +2406,7 @@ export default function WhiteboardPage({
                 onChange={handleExcalidrawChange}
                 onPointerUpdate={broadcastPointer}
                 isCollaborating={wsStatus === "connected"}
-                viewModeEnabled={docLock.locked}
+                viewModeEnabled={docLock.locked || readOnly}
                 theme="light"
                 name={title || "Scrum 规划白板"}
                 langCode="zh-CN"

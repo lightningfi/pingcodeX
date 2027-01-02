@@ -712,3 +712,12 @@ Authorization: Bearer {access_token}
 
 - `POST /api/my/tokens/probe {token}`：自动校验令牌（目录读取 + 权限探测 + `/v2/myself` 归属身份），返回 `{ok, permissions, checks, identity:{id,name,display_name,email}, expires_at:"", expires_note, checked_at}`；不落库；令牌长度不足返回 `422 VALIDATION_ERROR`，无效令牌返回上游错误码。
 - `POST /api/my/tokens` 响应新增 `identity` 与 `expires_note`；`token_expires_at` 变为可选且无需填写（PingCode 不提供到期时间查询）。
+
+### 1.6.9 角色隔离、成员选团队与匿名只读白板（2027-01-02）
+
+- `GET /api/teams`：SM 仅返回自己创建的团队；应急账号返回全部；member 仅返回所属团队。
+- `POST /api/session/team`：member `403 TEAM_SWITCH_FORBIDDEN`；SM 切换到非自己创建的团队 `403 TEAM_SWITCH_FORBIDDEN`。
+- `GET /api/team-options`（需登录）：返回全部团队的公开摘要 `{id,name,description,has_logo,logo_updated_at}`，供成员选择所属团队。
+- `POST /api/my/team {team_id}`（仅 member）：绑定所属团队（单选），重建会话返回，`needs_team_selection` 变为 false。
+- `GET /api/session` 增 `member_team_id`、`needs_team_selection`。
+- 匿名分享链接可 `GET /api/whiteboard`、`/api/whiteboards`、`/api/whiteboards/{doc_id}`（团队白板只读）；写操作 `401 WHITEBOARD_LOGIN_REQUIRED`；WS 允许加入房间接收广播但忽略其发送。

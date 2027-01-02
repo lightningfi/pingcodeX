@@ -266,3 +266,11 @@ class AdminUserUpdate(BaseModel):
 
 class WhiteboardLockUpdate(BaseModel):
     locked: bool
+
+
+class MemberTeamSelect(BaseModel):
+    """A regular member binds to exactly one team (single-team membership)."""
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    team_id: str = Field(min_length=1, max_length=64)

@@ -18,6 +18,7 @@ import { BoardPage } from "./pages/BoardPage";
 import { LinksPage } from "./pages/LinksPage";
 import { AccountLoginPage } from "./pages/AccountLoginPage";
 import { AccountPage } from "./pages/AccountPage";
+import { SelectTeamPage } from "./pages/SelectTeamPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { TeamPlanPage } from "./pages/TeamPlanPage";
 import { TeamsPage } from "./pages/TeamsPage";
@@ -230,7 +231,13 @@ function WorkspaceRoutes({
           />
         }
       />
-      <Route path="/enter" element={<Navigate to="/teams" replace />} />
+      <Route
+        path="/select-team"
+        element={
+          <SelectTeamPage session={session} onAuthenticated={onAuthenticated} />
+        }
+      />
+      <Route path="/enter" element={<Navigate to="/team" replace />} />
       <Route path="*" element={<Navigate to="/team" replace />} />
     </Routes>
   );
@@ -255,17 +262,17 @@ function AuthenticatedApp({
     : session.active_team
       ? `team:${session.active_team.id}`
       : `pc:${session.base_url}`;
+  const isMember = session.role === "member" && !session.is_platform_admin && !session.demo;
+  const needsTeamSelection = isMember && session.needs_team_selection;
   const role: WorkspaceRole = location.pathname === "/developer" ? "developer" : "scrum_master";
   const canManage = session.demo || session.can_manage;
   const directBoardView = location.pathname.startsWith("/board/");
-  const readOnly = role === "developer" || !canManage || directBoardView;
-  // Team deep links (/team|/board|/whiteboard/<name>) carry their own team
-  // context resolved by the route, so they bypass the active-team / settings /
-  // member-management gates. This is how members join a team's whiteboard and
-  // how an SM opens a shared team before finishing settings.
+  // Members can edit planning whiteboards even though they cannot manage team data sources.
+  const readOnly = role === "developer" || directBoardView;
   const teamDeepLink = /^\/(team|board|whiteboard)\/[^/]+/.test(location.pathname);
+  // Onboarding paths every role may reach without an active team / settings.
   const onboardingPath =
-    ["/teams", "/account"].includes(location.pathname) || teamDeepLink;
+    ["/teams", "/account", "/select-team"].includes(location.pathname) || teamDeepLink;
   const mustChooseTeam = !session.demo && !session.active_team && !onboardingPath;
   const mustConfigure =
     canManage &&
@@ -273,32 +280,37 @@ function AuthenticatedApp({
     !session.workspace.has_settings &&
     location.pathname !== "/settings" &&
     !onboardingPath;
-  const managementPath = ["/whiteboard", "/links", "/settings"].includes(location.pathname);
-  const memberLockedPath =
-    session.role === "member" &&
-    !teamDeepLink &&
-    (managementPath || location.pathname === "/team" || location.pathname === "/developer");
+  // Members: team plan + traceability + whiteboard (editable); no management pages.
+  const managementPath = ["/links", "/settings", "/teams", "/account", "/developer"].includes(
+    location.pathname,
+  );
+  // SM without a team yet must create one (via the team selector / /teams).
+  const smNeedsTeam =
+    !isMember && !session.demo && !session.active_team && location.pathname !== "/teams" && !onboardingPath;
   return (
     <RefreshSyncProvider
       workspaceKey={workspaceKey}
       onSessionRefresh={onSessionRefresh}
       onSessionExpired={onSessionExpired}
-      canRefresh={!readOnly}
+      canRefresh={canManage && !readOnly}
     >
       <AppShell
         session={session}
         role={role}
         readOnly={readOnly}
         onLogout={onLogout}
+        onSessionRefresh={onSessionRefresh}
       >
-        {mustChooseTeam && location.pathname !== "/teams" ? (
-          <Navigate to="/teams" replace />
-        ) : memberLockedPath ? (
-          <Navigate to="/teams" replace />
+        {needsTeamSelection && location.pathname !== "/select-team" ? (
+          <Navigate to="/select-team" replace />
+        ) : !needsTeamSelection && location.pathname === "/select-team" ? (
+          <Navigate to="/team" replace />
+        ) : isMember && managementPath && !teamDeepLink ? (
+          <Navigate to="/team" replace />
+        ) : smNeedsTeam ? (
+          <Navigate to="/teams?create=1" replace />
         ) : mustConfigure ? (
           <Navigate to="/settings" replace />
-        ) : !canManage && managementPath ? (
-          <Navigate to="/teams" replace />
         ) : (
           <WorkspaceRoutes
             session={session}
@@ -321,6 +333,71 @@ function AuthenticatedApp({
  * 规划白板 by team name: resolves the team, pins the request context, then
  * renders the (lazy) whiteboard. Logged-in members and SMs use this entry.
  */
+/** Anonymous read-only whiteboard by team name: resolves the team, pins the
+ * request context, and renders the whiteboard in view-only mode.
+ */
+function SharedReadonlyWhiteboardRoute({
+  session,
+  onSessionExpired,
+  dataRevision,
+}: {
+  session: AnonymousSession;
+  onSessionExpired: (message: string) => void;
+  dataRevision: number;
+}) {
+  const { projectKey } = useParams();
+  const [phase, setPhase] = useState<"loading" | "ready" | "missing">("loading");
+  const [detail, setDetail] = useState("");
+  useEffect(() => {
+    let active = true;
+    setPhase("loading");
+    setTeamRequestContext(null);
+    api
+      .resolveTeam(projectKey || "")
+      .then((response) => {
+        if (!active) return;
+        setTeamRequestContext(response.team.id);
+        setBrandOverrideTeam(response.team);
+        setPhase("ready");
+      })
+      .catch((err) => {
+        if (!active) return;
+        setTeamRequestContext(null);
+        setBrandOverrideTeam(null);
+        setPhase("missing");
+        setDetail(err instanceof ApiError ? errorMessage(err, "") : "");
+      });
+    return () => {
+      active = false;
+      setTeamRequestContext(null);
+      setBrandOverrideTeam(null);
+    };
+  }, [projectKey]);
+  if (phase === "loading") {
+    return <div className="state-card">正在加载规划白板…</div>;
+  }
+  if (phase === "missing") {
+    return (
+      <div className="state-card error-state" role="alert">
+        <span className="eyebrow">TEAM NOT FOUND</span>
+        <h2>未找到该团队</h2>
+        <p>{detail || "分享链接对应的团队不存在或已被删除，请向团队负责人确认链接。"}</p>
+      </div>
+    );
+  }
+  return (
+    <Suspense fallback={<div className="state-card">正在加载规划白板…</div>}>
+      <WhiteboardPage
+        session={session}
+        onSessionExpired={onSessionExpired}
+        dataRevision={dataRevision}
+        readOnly
+        routeTeamKey={projectKey || ""}
+      />
+    </Suspense>
+  );
+}
+
 function WhiteboardTeamRoute({
   session,
   onSessionExpired,
@@ -527,6 +604,35 @@ function SharedViewerRoutes({
           />
         }
       />
+      <Route
+        path="/whiteboard"
+        element={
+          <Suspense
+            fallback={
+              <div className="state-card" data-testid="whiteboard-loading">
+                正在加载规划白板…
+              </div>
+            }
+          >
+            <WhiteboardPage
+              session={session}
+              onSessionExpired={onSessionExpired}
+              dataRevision={dataRevision}
+              readOnly
+            />
+          </Suspense>
+        }
+      />
+      <Route
+        path="/whiteboard/:projectKey"
+        element={
+          <SharedReadonlyWhiteboardRoute
+            session={session}
+            onSessionExpired={onSessionExpired}
+            dataRevision={dataRevision}
+          />
+        }
+      />
       <Route path="*" element={<Navigate to="/team" replace />} />
     </Routes>
   );
@@ -668,7 +774,7 @@ export default function App() {
     location.pathname === "/login" ||
     location.pathname === "/register";
   if (isEntry) {
-    if (session.authenticated) return <Navigate to="/teams" replace />;
+    if (session.authenticated) return <Navigate to="/team" replace />;
     return (
       <AccountLoginPage
         session={session}
@@ -702,12 +808,19 @@ export default function App() {
       />
     );
   }
+  // Team share deep links resolve their own team by name, so they work even
+  // without a legacy shared-workspace setup. Global views (/team, /board,
+  // /whiteboard without a team name) still require the shared workspace.
+  const teamShareLink =
+    location.pathname.startsWith("/team/") ||
+    location.pathname.startsWith("/board/") ||
+    location.pathname.startsWith("/whiteboard/");
   if (
-    sharedReady &&
-    (location.pathname === "/team" ||
-      location.pathname === "/board" ||
-      location.pathname.startsWith("/board/") ||
-      location.pathname.startsWith("/team/"))
+    teamShareLink ||
+    (sharedReady &&
+      (location.pathname === "/team" ||
+        location.pathname === "/board" ||
+        location.pathname === "/whiteboard"))
   ) {
     return (
       <SharedViewerApp

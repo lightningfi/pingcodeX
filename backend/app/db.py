@@ -248,6 +248,7 @@ class Database:
                     password_hash TEXT NOT NULL DEFAULT '',
                     is_platform_admin INTEGER NOT NULL DEFAULT 0,
                     role TEXT NOT NULL DEFAULT 'member',
+                    team_id TEXT NOT NULL DEFAULT '',
                     status TEXT NOT NULL DEFAULT 'active',
                     created_at REAL NOT NULL,
                     updated_at REAL NOT NULL,
@@ -320,6 +321,8 @@ class Database:
             }
             if "role" not in user_columns:
                 conn.execute("ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'member'")
+            if "team_id" not in user_columns:
+                conn.execute("ALTER TABLE users ADD COLUMN team_id TEXT NOT NULL DEFAULT ''")
             conn.execute(
                 "UPDATE users SET role = 'scrum_master' WHERE is_platform_admin = 1"
             )
@@ -986,6 +989,27 @@ class Database:
         return [dict(row) for row in rows]
 
     # ------------------------------------------------------------------- teams
+    def set_user_team(self, user_id: str, team_id: str) -> dict[str, Any] | None:
+        now = time.time()
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "UPDATE users SET team_id = ?, updated_at = ? WHERE id = ?",
+                (team_id, now, user_id),
+            )
+        return self.get_user(user_id)
+
+    def list_teams_created_by(self, user_id: str) -> list[dict[str, Any]]:
+        """Teams this user owns (used to isolate Scrum Master views)."""
+
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT t.* FROM teams t JOIN team_members m ON m.team_id = t.id "
+                "WHERE m.user_id = ? AND m.role IN ('owner', 'admin') "
+                "ORDER BY t.created_at ASC, t.name ASC",
+                (user_id,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
     def list_teams(self) -> list[dict[str, Any]]:
         with self._lock, self._connect() as conn:
             rows = conn.execute(

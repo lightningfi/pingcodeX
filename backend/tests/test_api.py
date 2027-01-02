@@ -736,12 +736,11 @@ def test_shared_workspace_setup_unlocks_anonymous_read_only_views(client, monkey
         "scene": {"elements": [], "appState": {}},
         "base_version": 0,
     }
-    # Planning whiteboards are management-only: anonymous shared viewers are
-    # rejected (team links expose 团队计划 / 追溯检查 only).
+    # Anonymous viewers can read the planning whiteboard (read-only), but cannot edit.
     denied_board = client.put("/api/whiteboard", json=whiteboard)
     assert denied_board.status_code == 401
     assert denied_board.json()["error"]["code"] == "WHITEBOARD_LOGIN_REQUIRED"
-    assert client.get("/api/whiteboard").status_code == 401
+    assert client.get("/api/whiteboard").status_code == 200
     feature_id, story_id = FakePingCodeClient.payload["links"][0]
     assert (
         client.post(
@@ -895,8 +894,9 @@ def test_each_scrum_master_owns_only_the_team_they_created(client, monkeypatch):
     assert body["can_manage"] is False
     other_headers = {"X-CSRF-Token": body["csrf_token"]}
 
+    # Scrum Masters see only teams they created; the other SM's team is hidden.
     listed = {team["id"]: team for team in client.get("/api/teams").json()["teams"]}
-    assert listed[owner_team["id"]]["can_manage"] is False
+    assert owner_team["id"] not in listed
 
     # The second SM creates a team of their own and becomes its owner.
     created = client.post(
@@ -914,7 +914,7 @@ def test_each_scrum_master_owns_only_the_team_they_created(client, monkeypatch):
 
     listed_after = {team["id"]: team for team in client.get("/api/teams").json()["teams"]}
     assert listed_after[own_team["id"]]["can_manage"] is True
-    assert listed_after[owner_team["id"]]["can_manage"] is False
+    assert owner_team["id"] not in listed_after
 
     # Owners can configure and sync their own team.
     assert client.get("/api/catalog").status_code == 200
@@ -939,30 +939,14 @@ def test_each_scrum_master_owns_only_the_team_they_created(client, monkeypatch):
     assert denied_credential.status_code == 403
     assert denied_credential.json()["error"]["code"] == "TEAM_OWNER_REQUIRED"
 
-    # Switching into someone else's team yields a read-only session.
+    # Scrum Masters cannot switch into another SM's team (strict isolation).
     switched = client.post(
         "/api/session/team",
         json={"team_id": owner_team["id"]},
         headers=own_headers,
     )
-    assert switched.status_code == 200, switched.text
-    assert switched.json()["can_manage"] is False
-    assert switched.json()["active_team"]["can_manage"] is False
-    read_headers = {"X-CSRF-Token": switched.json()["csrf_token"]}
-    assert client.get("/api/board").status_code == 200
-    assert client.put("/api/settings", json=settings, headers=read_headers).status_code == 403
-    denied_leave = client.put(
-        "/api/sprint/leaves",
-        json={
-            "period_id": "sprint:2026-12-17:2026-12-30",
-            "person_id": "pc-user-2",
-            "person_name": "第二位 Scrum Master",
-            "hours": 4,
-        },
-        headers=read_headers,
-    )
-    assert denied_leave.status_code == 403
-    assert denied_leave.json()["error"]["code"] == "TEAM_OWNER_REQUIRED"
+    assert switched.status_code == 403
+    assert switched.json()["error"]["code"] == "TEAM_SWITCH_FORBIDDEN"
 
 
 def test_team_current_period_locks_other_users_to_the_pinned_quarter_and_sprint(
@@ -1741,12 +1725,11 @@ def test_anonymous_team_viewer_can_read_and_edit_team_whiteboard(
     assert saved.status_code == 200, saved.text
     assert client.delete("/api/session", headers=headers).status_code == 200
 
-    # Whiteboards are management-only: anonymous shared viewers (even with the
-    # team resolved via X-Team-Key) get a clear login-required error.
+    # Anonymous shared viewers can read the team whiteboard, but not edit it.
     anon_headers = {"X-Team-Key": team_id}
     fetched = client.get("/api/whiteboard", headers=anon_headers)
-    assert fetched.status_code == 401, fetched.text
-    assert fetched.json()["error"]["code"] == "WHITEBOARD_LOGIN_REQUIRED"
+    assert fetched.status_code == 200, fetched.text
+    assert fetched.json()["board"]["scene"]["elements"][0]["id"] == "owner-card"
     edited = client.put(
         "/api/whiteboard",
         headers=anon_headers,
@@ -1755,8 +1738,7 @@ def test_anonymous_team_viewer_can_read_and_edit_team_whiteboard(
     assert edited.status_code == 401
     assert edited.json()["error"]["code"] == "WHITEBOARD_LOGIN_REQUIRED"
     listed = client.get("/api/whiteboards", headers=anon_headers)
-    assert listed.status_code == 401
-    assert listed.json()["error"]["code"] == "WHITEBOARD_LOGIN_REQUIRED"
+    assert listed.status_code == 200
     # The owner's saved scene is untouched by the denied writes: re-login and read.
     relogin = client.post(
         "/api/session",
@@ -1891,11 +1873,17 @@ def test_whiteboard_boards_by_quarter_and_personal_boards(client, monkeypatch):
     assert client.patch(f"/api/whiteboards/{doc_id}", json={"title": "hack"}, headers=other_headers).status_code == 403
     assert client.delete(f"/api/whiteboards/{doc_id}", headers=other_headers).status_code == 403
 
-    # Anonymous team viewers cannot open whiteboards at all (login required).
+    # Anonymous viewers can read team whiteboards; personal boards stay private.
     assert client.delete("/api/session", headers=other_headers).status_code == 200
     anonymous = client.get(f"/api/whiteboards/{doc_id}", headers={"X-Team-Key": team_id})
-    assert anonymous.status_code == 401
-    assert anonymous.json()["error"]["code"] == "WHITEBOARD_LOGIN_REQUIRED"
+    assert anonymous.status_code == 403
+    assert client.get("/api/whiteboard", headers={"X-Team-Key": team_id}).status_code == 200
+    denied = client.patch(
+        f"/api/whiteboards/{doc_id}",
+        json={"title": "hack"},
+        headers={"X-Team-Key": team_id},
+    )
+    assert denied.status_code == 401
 
 
 def test_whiteboard_realtime_ws_presence_and_element_relay(app, client, monkeypatch):
@@ -1958,17 +1946,16 @@ def test_whiteboard_realtime_ws_presence_and_element_relay(app, client, monkeypa
         assert after["type"] == "presence"
         assert [member["id"] for member in after["clients"]] == ["c1"]
 
-    # Anonymous team viewers are no longer admitted to realtime rooms.
+    # Anonymous team viewers may join a team room read-only (receive presence
+    # and live scenes), but their own sends are ignored.
     with StarletteTestClient(app) as anonymous_client:
-        try:
-            with anonymous_client.websocket_connect(
-                f"/api/ws/whiteboard?kind=team&quarter=2026-Q4&client=a1&team={team_id}"
-            ) as ws:
-                ws.receive_json()
-            raised = False
-        except Exception:
-            raised = True
-        assert raised, "anonymous websocket must be rejected with 4401"
+        with anonymous_client.websocket_connect(
+            f"/api/ws/whiteboard?kind=team&quarter=2026-Q4&client=a1&team={team_id}"
+        ) as ws:
+            presence = ws.receive_json()
+            assert presence["type"] == "presence"
+            assert any(item["name"].startswith("访客") for item in presence["clients"])
+            ws.send_json({"type": "elements", "elements": [{"id": "anon-card"}]})
 
 
 def test_owner_switching_to_team_with_expired_credential_falls_back_and_heals(client, monkeypatch):
@@ -2214,18 +2201,14 @@ def test_ldap_user_can_create_own_team_but_cannot_manage_others(client, monkeypa
     assert alice_login.json()["active_team"]["id"] == alice_team["id"]
     teams = {t["id"]: t for t in client.get("/api/teams").json()["teams"]}
     assert teams[alice_team["id"]]["can_manage"] is True
-    assert teams[bob_team["id"]]["can_manage"] is False
+    assert bob_team["id"] not in teams
 
+    # Scrum Masters cannot switch into another SM's team (strict isolation).
     switched = client.post(
         "/api/session/team", json={"team_id": bob_team["id"]}, headers=alice_headers
     )
-    assert switched.status_code == 200, switched.text
-    alice_headers = {"X-CSRF-Token": switched.json()["csrf_token"]}
-    denied = client.put(
-        "/api/settings", json=FakePingCodeClient.payload["settings"], headers=alice_headers
-    )
-    assert denied.status_code == 403
-    assert denied.json()["error"]["code"] == "TEAM_OWNER_REQUIRED"
+    assert switched.status_code == 403
+    assert switched.json()["error"]["code"] == "TEAM_SWITCH_FORBIDDEN"
 
 
 def test_team_token_meta_recorded_and_hidden_from_shared_viewers(client, monkeypatch):
@@ -2805,3 +2788,86 @@ def test_token_probe_auto_detects_permissions_and_identity(client, monkeypatch):
     assert bound.status_code == 200, bound.text
     assert bound.json()["identity"]["name"] == "tester"
     assert "PingCode" in bound.json()["expires_note"]
+
+
+def test_member_selects_single_team_and_has_isolated_context(client, monkeypatch):
+    """A registered member must pick one team, sees only it, and edits whiteboards."""
+
+    from starlette.testclient import TestClient as StarletteTestClient
+
+    monkeypatch.setattr(main_module, "PingCodeClient", FakePingCodeClient)
+    base_url = "https://pingcode.corp.test"
+
+    # Two SMs each create their own team.
+    sm1 = client.post(
+        "/api/auth/register",
+        json={"username": "iso-sm1", "password": "password-123", "role": "scrum_master"},
+    )
+    assert sm1.status_code == 200, sm1.text
+    h1 = {"X-CSRF-Token": sm1.json()["csrf_token"]}
+    client.post("/api/my/tokens", json={"token": FakePingCodeClient.valid_token}, headers=h1)
+    t1 = client.post(
+        "/api/teams", json={"name": "SM1 团队", "description": ""}, headers=h1
+    ).json()["active_team"]
+    h1 = {"X-CSRF-Token": client.post("/api/session", json={"token": FakePingCodeClient.valid_token, "base_url": base_url}).json()["csrf_token"]}
+
+    sm2_client = StarletteTestClient(client.app)
+    sm2 = sm2_client.post(
+        "/api/auth/register",
+        json={"username": "iso-sm2", "password": "password-123", "role": "scrum_master"},
+    )
+    h2 = {"X-CSRF-Token": sm2.json()["csrf_token"]}
+    sm2_client.post("/api/my/tokens", json={"token": FakePingCodeClient.valid_token}, headers=h2)
+    t2 = sm2_client.post(
+        "/api/teams", json={"name": "SM2 团队", "description": ""}, headers=h2
+    ).json()["active_team"]
+
+    # SM isolation: each sees only their own team, cannot switch into the other's.
+    c1 = StarletteTestClient(client.app)
+    l1 = c1.post("/api/auth/login", json={"username": "iso-sm1", "password": "password-123"})
+    h1 = {"X-CSRF-Token": l1.json()["csrf_token"]}
+    own1 = {t["id"] for t in c1.get("/api/teams", headers=h1).json()["teams"]}
+    assert own1 == {t1["id"]}
+    assert t2["id"] not in own1
+    denied_switch = c1.post("/api/session/team", json={"team_id": t2["id"]}, headers=h1)
+    assert denied_switch.status_code == 403
+    assert denied_switch.json()["error"]["code"] == "TEAM_SWITCH_FORBIDDEN"
+
+    # Member registers -> must choose a team before entering workspace.
+    mem_client = StarletteTestClient(client.app)
+    reg = mem_client.post(
+        "/api/auth/register",
+        json={"username": "iso-member", "password": "password-123", "role": "member"},
+    )
+    assert reg.status_code == 200, reg.text
+    assert reg.json()["needs_team_selection"] is True
+    assert reg.json()["member_team_id"] == ""
+    mh = {"X-CSRF-Token": reg.json()["csrf_token"]}
+    assert mem_client.get("/api/teams", headers=mh).json()["teams"] == []
+
+    # Member cannot switch teams arbitrarily.
+    forbid = mem_client.post("/api/session/team", json={"team_id": t1["id"]}, headers=mh)
+    assert forbid.status_code == 403
+    assert forbid.json()["error"]["code"] == "TEAM_SWITCH_FORBIDDEN"
+
+    # Member picks team1.
+    picked = mem_client.post("/api/my/team", json={"team_id": t1["id"]}, headers=mh)
+    assert picked.status_code == 200, picked.text
+    assert picked.json()["needs_team_selection"] is False
+    assert picked.json()["active_team"]["id"] == t1["id"]
+    mh = {"X-CSRF-Token": picked.json()["csrf_token"]}
+
+    # Member now sees only team1, and can edit its whiteboard.
+    assert {t["id"] for t in mem_client.get("/api/teams", headers=mh).json()["teams"]} == {t1["id"]}
+    scene = {"type": "excalidraw", "version": 2, "elements": [], "appState": {}, "files": {}}
+    saved = mem_client.put(
+        "/api/whiteboard",
+        json={"title": "成员协作", "scene": scene, "base_version": 0, "quarter": "2027-Q1"},
+        headers=mh,
+    )
+    assert saved.status_code == 200, saved.text
+    # Cannot re-bind another team (single-team) via switch, and cannot create teams.
+    assert mem_client.post("/api/session/team", json={"team_id": t2["id"]}, headers=mh).status_code == 403
+    assert mem_client.post(
+        "/api/teams", json={"name": "成员建的团队", "description": ""}, headers=mh
+    ).status_code == 403

@@ -333,3 +333,10 @@ Traceboard 不复刻一套工作项模型，而是读取 PingCode 的产品管�
 - **令牌自动探测**：`POST /api/my/tokens/probe {token}` 粘贴令牌即自动校验目录读取 + 8 类权限探测（`probe_token_permissions`）+ 读取 `/v2/myself` 归属身份，返回 `permissions`、`checks`、`identity`、`checked_at`、`expires_note`，不落库；`POST /api/my/tokens` 绑定同样返回 `identity` 与 `expires_note`。前端 `AccountPage` 在粘贴令牌后 450ms 防抖自动探测并展示「检测通过 / 归属身份 / 已确认权限 / 有效期说明」，探测通过前禁用绑定按钮。
 - **免手工有效期**：PingCode Open API 无令牌自省端点（实测 12 个候选路径全 404，官方文档确认 PAT 有效期仅创建时展示一次），无法自动读取精确到期日。故移除所有手工有效期日期框（`AccountPage` / `SettingsPage` / `TeamsPage`），改为自动校验权限与归属身份 + 记录 `checked_at`，有效期栏说明「由 PingCode 管理（接口不提供查询）」。后端 `token_expires_at` 字段保留兼容但不再要求填写。
 - **登录页布局重构（参考阿里云登录页）**：根路径统一登录入口改为 `.auth-layout`——顶部白色导航条（品牌 + 环境标签）+ 左侧白色登录卡片（下划线页签「密码登录 / 注册账号」、图标输入框、主色登录按钮、「前往注册 / 忘记密码」链接、「其他方式」分割线与说明）+ 右侧深绿渐变品牌宣传区（标语、特性卡、协作示意插画）；窄屏（≤980px）隐藏宣传区。保留全部既有 data-testid 与登录/注册逻辑。
+
+## 17. 角色导航、SM 隔离与匿名只读白板（2027-01-02 实现口径）
+
+- **SM 隔离**：`users.team_id`（member 所属团队）+ 迁移；`GET /api/teams` 对 SM 仅返回 `can_manage_team` 为真的团队（应急账号看全部），`POST /api/session/team` 拒绝切换到非自己创建的团队（`403 TEAM_SWITCH_FORBIDDEN`）；`is_regular_member` 仅认 `auth_kind=="user" && role=="member"` 且非平台管理员，避免误伤旧 PAT 兼容会话；`create_team` 会话透传 `role`/`is_platform_admin`。
+- **成员单选团队**：`POST /api/my/team {team_id}`（仅 member）写入 `users.team_id` 并重建会话；`GET /api/team-options` 提供全部团队公开摘要供选择；`session_public` 增 `member_team_id`/`needs_team_selection`；member 无所属团队时前端强制进入 `/select-team`，禁止切换团队、创建团队与管理页。
+- **匿名只读白板**：`whiteboard_view_session` 允许 `_shared_viewer` 读取团队白板，`whiteboard_editor_session` 拒绝匿名写（`401 WHITEBOARD_LOGIN_REQUIRED`）；`WS /api/ws/whiteboard` 允许匿名经 `?team=` 加入房间接收广播，但忽略其 `elements`/`pointer` 发送；个人白板对匿名仍私有（`personal_doc_visible` 拒绝）。
+- **导航与入口**：顶部品牌处改为团队选择器（SM 可切换/创建团队、进入数据源令牌；member/匿名仅展示团队名）；导航按角色收紧——SM「团队计划/追溯检查/规划白板/配置数据源 + 登出」，member 与匿名「团队计划/追溯检查/规划白板」，匿名无登录/注册/登出展示；移除顶部「账号设置」「团队入口」常驻项，账号密码重置仅由登录页「忘记密码」展开指引。匿名团队分享深链（`/team|/board|/whiteboard/<团队名>`）不再依赖共享工作区配置即可打开。
