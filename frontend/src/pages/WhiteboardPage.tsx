@@ -97,6 +97,7 @@ interface ConflictInfo {
 const CARD_KIND = "traceboard-workitem" as const;
 const COLUMN_KIND = "traceboard-column" as const;
 const CARD_WIDTH = 340;
+const LINK_COLOR = "#2563a8";
 const CARD_COLORS: Record<string, { stroke: string; bg: string }> = {
   requirement: { stroke: "#2f7560", bg: "#eaf4ef" },
   feature: { stroke: "#3f7d70", bg: "#edf6f3" },
@@ -141,12 +142,28 @@ function readColumnMarker(element: { customData?: unknown }): boolean {
   return Boolean(data && data.kind === COLUMN_KIND);
 }
 
-function readLinkTarget(element: { customData?: unknown }): string | null {
+interface LinkTargetInfo {
+  url: string;
+  key: string;
+  title: string;
+}
+
+function readLinkInfo(element: { customData?: unknown }): LinkTargetInfo | null {
   const custom = element.customData as { traceboardLink?: unknown } | undefined;
   const data = custom?.traceboardLink;
   if (!data || typeof data !== "object") return null;
-  const url = (data as Record<string, unknown>).url;
-  return typeof url === "string" && /^https?:\/\//i.test(url) ? url : null;
+  const record = data as Record<string, unknown>;
+  const url = record.url;
+  if (typeof url !== "string" || !/^https?:\/\//i.test(url)) return null;
+  return {
+    url,
+    key: typeof record.key === "string" ? record.key : "",
+    title: typeof record.title === "string" ? record.title : "",
+  };
+}
+
+function readLinkTarget(element: { customData?: unknown }): string | null {
+  return readLinkInfo(element)?.url ?? null;
 }
 
 function extractCardIds(elements: readonly { customData?: unknown }[]): Set<string> {
@@ -263,6 +280,7 @@ function cardMetaFor(item: PlanNode): Record<string, unknown> {
     title: item.title,
     role: item.role,
     htmlUrl: item.html_url || null,
+    cardRev: 2,
   };
 }
 
@@ -278,6 +296,23 @@ function buildCardElements(item: PlanNode, x: number, y: number): ExcalidrawElem
   const groupId = newId("tbcard-group");
   const htmlUrl = item.html_url && /^https?:\/\//i.test(item.html_url) ? item.html_url : null;
   const meta = { traceboard: cardMetaFor(item) };
+  const linkDataFor = (node: PlanNode): Record<string, unknown> | null => {
+    const url = node.html_url && /^https?:\/\//i.test(node.html_url) ? node.html_url : null;
+    if (!url) return null;
+    return {
+      traceboardLink: {
+        url,
+        itemId: node.id,
+        key: node.key,
+        title: node.title || "",
+      },
+    };
+  };
+  const itemLinkData = linkDataFor(item);
+  const linkPropsFor = (node: PlanNode): Record<string, unknown> => {
+    const link = linkDataFor(node);
+    return link ? { customData: { ...meta, ...link } } : {};
+  };
   const owner = item.assignee?.name || "未分配";
   const ownerInitials = item.assignee ? initials(item.assignee.name || "?") : "?";
   const dateText = item.start || item.due ? formatRange(item.start, item.due) : "未排期";
@@ -348,10 +383,11 @@ function buildCardElements(item: PlanNode, x: number, y: number): ExcalidrawElem
 
   let cursor = y + 12;
 
-  // Header: key badge + role label
+  // Header: key badge + role label. The key badge itself links to this work item.
   const badgeWidth = Math.min(160, Math.max(52, Math.ceil(textUnits(item.key) * 6.6) + 18));
-  pushRect("tbcard-badge", x + PAD, cursor, badgeWidth, 18, "#ffffff", palette.stroke);
-  pushText("tbcard-key", x + PAD + 9, cursor + 3.5, item.key, 10.5, palette.stroke);
+  const badgeLinkProps = itemLinkData ? { customData: { ...meta, ...itemLinkData } } : {};
+  pushRect("tbcard-badge", x + PAD, cursor, badgeWidth, 18, "#ffffff", palette.stroke, badgeLinkProps);
+  pushText("tbcard-key", x + PAD + 9, cursor + 3.5, item.key, 10.5, palette.stroke, badgeLinkProps);
   pushText("tbcard-role", x + PAD + badgeWidth + 8, cursor + 3.5, roleLabel, 10.5, "#5d6c64");
   cursor += 25;
 
@@ -377,9 +413,50 @@ function buildCardElements(item: PlanNode, x: number, y: number): ExcalidrawElem
   pushText("tbcard-schedule", x + PAD, cursor, `排期：${dateText}`, 11, "#56645d");
   cursor += 20;
 
-  const pushBulletRow = (text: string, color: string, size = 11, advance = 16) => {
-    pushRect("tbcard-bullet", x + PAD + 1, cursor + 5, 5, 5, palette.stroke, palette.stroke);
-    pushText("tbcard-row", x + PAD + 13, cursor, text, size, color);
+  const pushBulletRow = (
+    text: string,
+    color: string,
+    size = 11,
+    advance = 16,
+    linkNode?: PlanNode,
+  ) => {
+    const linkProps = linkNode ? linkPropsFor(linkNode) : {};
+    const isLink = Boolean(linkNode && linkDataFor(linkNode));
+    const rowY = cursor;
+    pushRect("tbcard-bullet", x + PAD + 1, rowY + 5, 5, 5, palette.stroke, palette.stroke, linkProps);
+    pushText(
+      "tbcard-row",
+      x + PAD + 13,
+      rowY,
+      isLink ? `${text} ↗` : text,
+      size,
+      isLink ? LINK_COLOR : color,
+      linkProps,
+    );
+    if (isLink && linkNode) {
+      // Underline the key prefix and cover the whole row with a transparent
+      // hit area so hovering/clicking the row targets its PingCode link.
+      const keyWidth = Math.max(18, textUnits(linkNode.key) * size * 1.02 + 2);
+      pushRect("tbcard-ul", x + PAD + 13, rowY + size * 1.32, keyWidth, 1, LINK_COLOR, LINK_COLOR, {
+        strokeWidth: 0,
+        roundness: null,
+      });
+      extra.push({
+        type: "rectangle",
+        id: newId("tbcard-row-link"),
+        x: x + PAD + 6,
+        y: rowY - 1,
+        width: innerWidth - 6,
+        height: Math.max(advance - 1, 10),
+        strokeColor: "transparent",
+        backgroundColor: "transparent",
+        strokeWidth: 0,
+        roundness: null,
+        groupIds: [groupId],
+        ...shared,
+        ...linkProps,
+      });
+    }
     cursor += advance;
   };
 
@@ -400,7 +477,7 @@ function buildCardElements(item: PlanNode, x: number, y: number): ExcalidrawElem
         18,
       );
       for (const feature of features) {
-        pushBulletRow(cardRowText(feature, 32), "#2b4037", 10.8, 15.5);
+        pushBulletRow(cardRowText(feature, 29), "#2b4037", 10.8, 15.5, feature);
       }
     }
   } else if (item.role === "story") {
@@ -420,7 +497,7 @@ function buildCardElements(item: PlanNode, x: number, y: number): ExcalidrawElem
       pushBulletRow("子任务：无", "#667c73");
     } else {
       for (const task of tasks) {
-        pushBulletRow(cardRowText(task, 33), "#2b4037", 10.8, 15.5);
+        pushBulletRow(cardRowText(task, 29), "#2b4037", 10.8, 15.5, task);
       }
     }
   } else {
@@ -433,13 +510,16 @@ function buildCardElements(item: PlanNode, x: number, y: number): ExcalidrawElem
 
   cursor += 2;
 
-  // Link area: only this pill opens PingCode; a plain card click just selects it.
+  // Link area: only this pill (plus the key badge and linked child rows) opens
+  // PingCode; a plain card click just selects it.
   if (htmlUrl) {
-    const pillWidth = 138;
+    const pillText = `在 PingCode 打开 ${item.key} ↗`;
     const pillHeight = 24;
+    const pillWidth = Math.max(138, Math.ceil(textUnits(pillText) * 10.5) + 24);
     const pillX = x + W - PAD - pillWidth;
     const pillY = cursor;
-    const linkData = { traceboardLink: { url: htmlUrl, itemId: item.id } };
+    const linkData =
+      itemLinkData ?? { traceboardLink: { url: htmlUrl, itemId: item.id, key: item.key, title: item.title || "" } };
     extra.push({
       type: "rectangle",
       id: newId("tbcard-link"),
@@ -461,9 +541,9 @@ function buildCardElements(item: PlanNode, x: number, y: number): ExcalidrawElem
     extra.push({
       type: "text",
       id: newId("tbcard-link-text"),
-      x: pillX + 16,
+      x: pillX + 12,
       y: pillY + 6,
-      text: "在 PingCode 打开 ↗",
+      text: pillText,
       fontSize: 10.5,
       fontFamily: FONT_FAMILY.Helvetica,
       strokeColor: "#ffffff",
@@ -816,6 +896,10 @@ export default function WhiteboardPage({
   const cardIdsKeyRef = useRef("");
   const loadGenerationRef = useRef(0);
   const canvasClickStartRef = useRef<{ x: number; y: number; time: number } | null>(null);
+  const [hoverLink, setHoverLink] = useState<LinkTargetInfo | null>(null);
+  const hoverLinkKeyRef = useRef("");
+  const linkTipRef = useRef<HTMLDivElement | null>(null);
+  const pointerPosRef = useRef({ x: 0, y: 0 });
   const sourcePeriodRef = useRef("");
   sourcePeriodRef.current = sourcePeriod;
 
@@ -828,6 +912,61 @@ export default function WhiteboardPage({
   const selectedPingCodeUrl = selectedWorkItem?.html_url || selectedCard?.htmlUrl || null;
   const workItemsByIdRef = useRef(workItemsById);
   workItemsByIdRef.current = workItemsById;
+
+  // Rebuild cards saved by older builds (no cardRev 2) in place so they also
+  // gain the clickable key badge, subtask-row links and hover hints.
+  const cardUpgradeKeyRef = useRef(-1);
+  useEffect(() => {
+    if (!editorReady || !sourceBoard) return;
+    if (cardUpgradeKeyRef.current === editorKey) return;
+    const instance = apiRef.current;
+    if (!instance) return;
+    cardUpgradeKeyRef.current = editorKey;
+    const current = instance.getSceneElements();
+    const groups = new Map<string, number[]>();
+    current.forEach((element, index) => {
+      if (!readCardMeta(element)) return;
+      const groupId = element.groupIds?.[0] || element.id;
+      const list = groups.get(groupId);
+      if (list) list.push(index);
+      else groups.set(groupId, [index]);
+    });
+    if (groups.size === 0) return;
+    const replaced = new Map<number, ExcalidrawElement[]>();
+    const skipped = new Set<number>();
+    let changed = false;
+    for (const indices of groups.values()) {
+      const first = current[indices[0]];
+      const data = readTraceboardData(first);
+      if (data && data.cardRev === 2) continue;
+      const meta = readCardMeta(first);
+      const item = meta ? workItemsByIdRef.current.get(meta.itemId) : null;
+      if (!item) continue;
+      const groupElements = indices.map((index) => current[index]);
+      const minX = Math.min(...groupElements.map((element) => Number(element.x || 0)));
+      const minY = Math.min(...groupElements.map((element) => Number(element.y || 0)));
+      replaced.set(indices[0], buildCardElements(item, minX, minY));
+      indices.slice(1).forEach((index) => skipped.add(index));
+      changed = true;
+    }
+    if (!changed) return;
+    const next: ExcalidrawElement[] = [];
+    current.forEach((element, index) => {
+      const rebuilt = replaced.get(index);
+      if (rebuilt) next.push(...rebuilt);
+      else if (!skipped.has(index)) next.push(element);
+    });
+    remoteApplyingRef.current = true;
+    try {
+      instance.updateScene({ elements: next });
+    } catch {
+      remoteApplyingRef.current = false;
+      return;
+    }
+    window.setTimeout(() => {
+      remoteApplyingRef.current = false;
+    }, 0);
+  }, [editorReady, editorKey, sourceBoard]);
   const filteredWorkItems = useMemo(() => {
     const query = searchText.trim().toLowerCase();
     return workItems.filter((item) => {
@@ -1441,7 +1580,9 @@ export default function WhiteboardPage({
       appState,
     );
     if (!point) return;
-    for (const element of instance.getSceneElements()) {
+    const elements = instance.getSceneElements();
+    for (let index = elements.length - 1; index >= 0; index -= 1) {
+      const element = elements[index];
       const url = readLinkTarget(element);
       if (!url) continue;
       const width = Number(element.width || 0);
@@ -1456,6 +1597,80 @@ export default function WhiteboardPage({
         return;
       }
     }
+  };
+
+  const positionLinkTip = (pointerX: number, pointerY: number) => {
+    const tip = linkTipRef.current;
+    if (!tip) return;
+    const gap = 14;
+    const width = tip.offsetWidth || 240;
+    const height = tip.offsetHeight || 44;
+    const left = Math.min(Math.max(8, pointerX + gap), Math.max(8, window.innerWidth - width - 8));
+    const top =
+      pointerY + gap + height > window.innerHeight - 8
+        ? Math.max(8, pointerY - height - gap)
+        : pointerY + gap;
+    tip.style.left = `${left}px`;
+    tip.style.top = `${top}px`;
+  };
+
+  useEffect(() => {
+    if (hoverLink) positionLinkTip(pointerPosRef.current.x, pointerPosRef.current.y);
+  }, [hoverLink]);
+
+  const clearHoverLink = () => {
+    if (!hoverLinkKeyRef.current) return;
+    hoverLinkKeyRef.current = "";
+    setHoverLink(null);
+  };
+
+  const handleCanvasPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+    pointerPosRef.current = { x: event.clientX, y: event.clientY };
+    if (event.buttons !== 0) {
+      clearHoverLink();
+      return;
+    }
+    const target = event.target as HTMLElement | null;
+    if (
+      !target ||
+      target.tagName !== "CANVAS" ||
+      !target.classList.contains("interactive")
+    ) {
+      clearHoverLink();
+      return;
+    }
+    const instance = apiRef.current;
+    if (!instance) return;
+    const point = viewportCoordsToSceneCoords(
+      { clientX: event.clientX, clientY: event.clientY },
+      instance.getAppState(),
+    );
+    let info: LinkTargetInfo | null = null;
+    if (point) {
+      const elements = instance.getSceneElements();
+      for (let index = elements.length - 1; index >= 0; index -= 1) {
+        const element = elements[index];
+        const link = readLinkInfo(element);
+        if (!link) continue;
+        const width = Number(element.width || 0);
+        const height = Number(element.height || 0);
+        if (
+          point.x >= element.x &&
+          point.x <= element.x + width &&
+          point.y >= element.y &&
+          point.y <= element.y + height
+        ) {
+          info = link;
+          break;
+        }
+      }
+    }
+    const nextKey = info ? `${info.url}|${info.key}|${info.title}` : "";
+    if (nextKey !== hoverLinkKeyRef.current) {
+      hoverLinkKeyRef.current = nextKey;
+      setHoverLink(info);
+    }
+    if (info) positionLinkTip(event.clientX, event.clientY);
   };
 
   const handleAddCard = (item: PlanNode) => {
@@ -1481,7 +1696,7 @@ export default function WhiteboardPage({
       },
     });
     notify(
-      `已添加 ${item.key} 卡片（可重复添加）；单击选中，点卡片内「在 PingCode 打开」跳转。`,
+      `已添加 ${item.key} 卡片（可重复添加）；单击选中，点卡片内 Link 区或子任务链接跳转。`,
       "success",
     );
   };
@@ -1821,7 +2036,7 @@ export default function WhiteboardPage({
           <div className="whiteboard-sidebar-head">
             <div>
               <h2>PingCode 工作项</h2>
-              <p>点「添加卡片」放入白板（同一工作项可重复添加）；单击画布卡片选中，点卡片内「在 PingCode 打开」跳转到对应页面，拖动可移动。卡片快照来自看板缓存，不会写回 PingCode。</p>
+              <p>点「添加卡片」放入白板（同一工作项可重复添加）；单击画布卡片选中，点卡片内「编号 / Link 区 / 子任务行」跳转到对应 PingCode 页面（悬停有提示），拖动可移动。卡片快照来自看板缓存，不会写回 PingCode。</p>
             </div>
             <div className="whiteboard-source-row">
               <label htmlFor="whiteboard-period">工作项来源</label>
@@ -2015,10 +2230,12 @@ export default function WhiteboardPage({
             </span>
           </div>
           <div
-            className="whiteboard-canvas-shell"
+            className={cn("whiteboard-canvas-shell", hoverLink && "is-link-hover")}
             data-testid="whiteboard-canvas"
             onPointerDown={handleCanvasPointerDown}
+            onPointerMove={handleCanvasPointerMove}
             onPointerUp={handleCanvasPointerUp}
+            onPointerLeave={clearHoverLink}
           >
             {editorScene ? (
               <Excalidraw
@@ -2037,6 +2254,18 @@ export default function WhiteboardPage({
           </div>
         </section>
       </div>
+
+      {hoverLink ? (
+        <div
+          ref={linkTipRef}
+          className="wb-link-tip"
+          role="tooltip"
+          data-testid="whiteboard-link-tip"
+        >
+          <strong>在 PingCode 打开 {hoverLink.key || "该工作项"}</strong>
+          <span>{hoverLink.title || "点击在新标签页打开"}</span>
+        </div>
+      ) : null}
 
       <NodeInspector node={inspectorNode} onClose={() => setInspectorNode(null)} />
     </div>

@@ -10596,3 +10596,40 @@ a.source-ticket-chip:hover {
 .board-page-compact .sprint-load-card {
   padding: 7px 10px;
 }
+
+/* Whiteboard: hover hint for PingCode link areas (key badge / subtask rows / pill) */
+.whiteboard-canvas-shell.is-link-hover canvas.interactive,
+.whiteboard-canvas-shell.is-link-hover .excalidraw__canvas.interactive {
+  cursor: pointer !important;
+}
+
+.wb-link-tip {
+  position: fixed;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-width: 320px;
+  padding: 8px 12px;
+  border: 1px solid rgba(37, 99, 168, 0.28);
+  border-radius: 10px;
+  background: #ffffff;
+  box-shadow: 0 10px 26px rgba(31, 43, 38, 0.16);
+  color: #1f2b26;
+  pointer-events: none;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.wb-link-tip strong {
+  font-size: 12.5px;
+  font-weight: 650;
+  color: #2563a8;
+}
+
+.wb-link-tip span {
+  color: #56645d;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
