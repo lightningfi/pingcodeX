@@ -834,7 +834,27 @@ export default function App() {
       />
     );
   }
-  return <Navigate to="/" replace />;
+  // Not signed in and not on a share link: render the login form in place at
+  // the requested URL instead of bouncing to "/". That way a refresh never
+  // ends on a blank route and, once signed in, the user lands on the page they
+  // actually asked for (e.g. /settings as Scrum Master).
+  const managementRequest = ["/settings", "/links", "/teams", "/account", "/developer", "/boards"].includes(
+    location.pathname,
+  );
+  return (
+    <AccountLoginPage
+      session={session}
+      notice={
+        notice ||
+        (managementRequest
+          ? "数据源配置与团队管理需要对应 Scrum Master 登录后访问；分享链接访客只能只读查看团队计划、追溯检查与规划白板。"
+          : "该页面需要登录后访问，或直接打开团队分享链接只读查看。")
+      }
+      onAuthenticated={handleAuthenticated}
+      initialMode="login"
+      afterLoginPath={`${location.pathname}${location.search}`}
+    />
+  );
 }
 
 export function AppRoot() {

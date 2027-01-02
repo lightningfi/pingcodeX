@@ -211,9 +211,14 @@ function sortRecords(records: TimelineRecord[]): TimelineRecord[] {
   });
 }
 
-function writeUrl(view: ViewKind, period: string, person: string, pathname = "/team"): void {
+function writeUrl(view: ViewKind, period: string, person: string, fallbackPath = "/team"): void {
   const url = new URL(window.location.href);
-  url.pathname = pathname;
+  // A team share deep link (/team/<团队名>, /board/<团队名>, /whiteboard/<团队名>)
+  // must keep its path: rewriting it to /team would drop the team key, so a
+  // refresh (or the realtime socket) would silently fall back to the global
+  // shared workspace instead of the team that was shared.
+  const deepLink = /^\/(team|board|whiteboard)\/[^/]+$/.test(window.location.pathname);
+  url.pathname = deepLink ? window.location.pathname : fallbackPath;
   url.searchParams.set("view", view);
   if (period) url.searchParams.set("period", period);
   else url.searchParams.delete("period");

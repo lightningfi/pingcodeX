@@ -188,6 +188,14 @@ export function AppShell({
     : role === "developer"
       ? "/developer"
       : "/team";
+  // A share-link visitor is pinned to one team by name. Keep that key on every
+  // nav link so switching between plan / traceability / whiteboard stays inside
+  // the shared team instead of dropping to the global legacy workspace.
+  const guestTeamKey = isGuest && overrideTeam ? encodeURIComponent(overrideTeam.name) : "";
+  const navTo = (to: string) =>
+    guestTeamKey && (to === "/team" || to === "/board" || to === "/whiteboard")
+      ? `${to}/${guestTeamKey}`
+      : to;
 
   // Close the team dropdown on outside click or route change.
   useEffect(() => {
@@ -355,7 +363,7 @@ export function AppShell({
               return (
                 <NavLink
                   key={item.to}
-                  to={item.to}
+                  to={navTo(item.to)}
                   data-testid={`nav-${item.to.slice(1)}`}
                   className={({ isActive }) => cn("topnav-item", isActive && "is-active")}
                 >

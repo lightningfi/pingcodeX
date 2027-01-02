@@ -3034,3 +3034,46 @@ def test_scrum_master_keeps_role_and_manage_after_switching_teams(client, monkey
     assert sess["can_manage"] is True
     board = client.get("/api/board?view=quarter&period=2027-Q1").json()
     assert board["team_periods"]["locked"] is False
+
+
+def test_anonymous_realtime_and_cache_headers_for_shared_workspace(client, monkeypatch):
+    """Anonymous viewers of the legacy shared workspace must get live rooms.
+
+    The global /team, /board and /whiteboard views connect to the socket without
+    a team key; they used to be rejected (403), so a shared whiteboard never
+    received updates. The SPA shell must also stay revalidated so a rebuilt
+    bundle can never leave a client on a cached index.html pointing at a bundle
+    that no longer exists (blank page that a refresh cannot fix).
+    """
+
+    from starlette.testclient import TestClient as StarletteTestClient
+
+    monkeypatch.setattr(main_module, "PingCodeClient", FakePingCodeClient)
+    setup = client.post(
+        "/api/setup/connect",
+        json={"token": FakePingCodeClient.valid_token, "base_url": "https://pingcode.corp.test"},
+    )
+    assert setup.status_code == 200, setup.text
+    headers = {"X-CSRF-Token": setup.json()["csrf_token"]}
+    assert client.put("/api/settings", json=FakePingCodeClient.payload["settings"], headers=headers).status_code == 200
+    assert client.post("/api/sync", headers=headers).status_code == 200
+    assert client.delete("/api/session", headers=headers).status_code == 200
+
+    with StarletteTestClient(client.app) as anonymous_client:
+        with anonymous_client.websocket_connect(
+            "/api/ws/whiteboard?kind=team&quarter=2027-Q1&client=a1"
+        ) as ws:
+            presence = ws.receive_json()
+            assert presence["type"] == "presence"
+            me = next(item for item in presence["clients"] if item["id"] == "a1")
+            assert me["name"].startswith("访客")
+            # Anonymous writes are ignored: no error frame, no broadcast.
+            ws.send_json({"type": "elements", "elements": [{"id": "anon-draw"}]})
+
+        # SPA shell is never cached; hashed assets stay immutable.
+        dist = client.app.state.settings.frontend_dist
+        dist.mkdir(parents=True, exist_ok=True)
+        (dist / "index.html").write_text("<!doctype html><div id=\"root\"></div>", encoding="utf-8")
+        shell = anonymous_client.get("/settings")
+        assert shell.status_code == 200
+        assert "no-cache" in shell.headers.get("cache-control", "")

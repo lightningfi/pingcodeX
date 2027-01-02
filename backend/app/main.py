@@ -209,6 +209,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
         if request.url.path.startswith("/api/"):
             response.headers.setdefault("Cache-Control", "no-store")
+        elif request.url.path.startswith("/assets/"):
+            # Vite emits content-hashed filenames, so these never change in place.
+            response.headers.setdefault("Cache-Control", "public, max-age=31536000, immutable")
+        elif response.headers.get("content-type", "").startswith("text/html"):
+            # The SPA shell points at hashed bundles. Without this, a browser may
+            # reuse a cached index.html after a rebuild, request a bundle that no
+            # longer exists and render a blank page that a plain refresh cannot fix.
+            response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+            response.headers["Pragma"] = "no-cache"
         return response
 
     # -------------------------------------------------------------- error mapping
@@ -3030,17 +3039,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if cookie_payload is None:
             # Anonymous shared-link viewers may join a team room read-only to
             # receive live updates, but cannot send edits or cursors.
-            if kind == "team" and team_ref:
-                team = find_team_reference(team_ref)
-                if team is None:
-                    return None
-                payload = {
-                    "workspace_key": team["workspace_key"],
-                    "token": "",
-                    "_shared_viewer": True,
-                }
+            if kind == "team":
+                if team_ref:
+                    team = find_team_reference(team_ref)
+                    if team is None:
+                        return None
+                    payload = {
+                        "workspace_key": team["workspace_key"],
+                        "token": "",
+                        "_shared_viewer": True,
+                    }
+                    try:
+                        ensure_team_configured_for_viewer(team, payload)
+                    except AppError:
+                        return None
+                    return payload
+                # No team key: the page is showing the global shared workspace
+                # (/team, /board, /whiteboard without a team name). Anonymous
+                # viewers must still receive realtime updates there, read-only.
                 try:
-                    ensure_team_configured_for_viewer(team, payload)
+                    payload = shared_session()
                 except AppError:
                     return None
                 return payload

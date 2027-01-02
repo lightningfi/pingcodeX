@@ -20,6 +20,8 @@ interface AccountLoginPageProps {
   notice?: string | null;
   onAuthenticated: (session: AuthSession) => void;
   initialMode?: "login" | "register";
+  /** Where to go after a successful login (used when a protected URL showed the login page in place). */
+  afterLoginPath?: string;
 }
 
 /**
@@ -32,6 +34,7 @@ export function AccountLoginPage({
   notice,
   onAuthenticated,
   initialMode = "login",
+  afterLoginPath,
 }: AccountLoginPageProps) {
   const navigate = useNavigate();
   const [mode, setMode] = useState<"login" | "register">(initialMode);
@@ -77,7 +80,7 @@ export function AccountLoginPage({
       const next = await api.accountLogin(name, password);
       setCsrfToken(next.csrf_token);
       onAuthenticated(next);
-      navigate("/teams", { replace: true });
+      navigate(afterLoginPath || "/teams", { replace: true });
     } catch (err) {
       setError(errorMessage(err, "登录失败，请检查账号和密码。"));
     } finally {
@@ -112,7 +115,10 @@ export function AccountLoginPage({
       });
       setCsrfToken(next.csrf_token);
       onAuthenticated(next);
-      navigate(next.role === "scrum_master" ? "/account" : "/teams", { replace: true });
+      navigate(
+        afterLoginPath || (next.role === "scrum_master" ? "/account" : "/teams"),
+        { replace: true },
+      );
     } catch (err) {
       setError(errorMessage(err, "注册失败，请稍后重试。"));
     } finally {
