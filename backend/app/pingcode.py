@@ -245,10 +245,11 @@ class PingCodeClient:
             raise UpstreamError(502, "PINGCODE_BAD_RESPONSE", "PingCode 用户信息响应格式异常。")
         return payload
 
-    async def check_read(self, path: str) -> None:
+    async def check_read(self, path: str, params: dict[str, Any] | None = None) -> None:
         """Lightweight read probe used to validate a stored team credential."""
 
-        await self._request("GET", path, params={"page_size": 1, "page_index": 0})
+        merged = {"page_size": 1, "page_index": 0, **(params or {})}
+        await self._request("GET", path, params=merged)
 
     async def list_projects(self) -> list[dict[str, Any]]:
         return await self.get_all("/v2/pjm/projects")

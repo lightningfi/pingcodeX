@@ -8,8 +8,8 @@ import {
   type ErrorInfo,
   type ReactNode,
 } from "react";
-import { Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
-import { api, setCsrfToken } from "./api";
+import { Navigate, Route, Routes, useLocation, useNavigate, useParams } from "react-router-dom";
+import { ApiError, api, errorMessage, setCsrfToken, setTeamRequestContext } from "./api";
 import { AppShell, type WorkspaceRole } from "./components/AppShell";
 import { RefreshSyncProvider, useRefreshSync } from "./components/RefreshSync";
 import { BrandGlyph } from "./components/Brand";
@@ -109,6 +109,17 @@ function WorkspaceRoutes({
             onSessionExpired={onSessionExpired}
             dataRevision={dataRevision}
             readOnly={!session.can_manage && !session.demo}
+          />
+        }
+      />
+      <Route
+        path="/team/:projectKey"
+        element={
+          <SharedTeamPlanRoute
+            session={session}
+            onSessionRefresh={onSessionRefresh}
+            onSessionExpired={onSessionExpired}
+            dataRevision={dataRevision}
           />
         }
       />
@@ -267,6 +278,71 @@ function AuthenticatedApp({
   );
 }
 
+/**
+ * Shared (read-only) 团队计划 by team name: resolves the team, pins the
+ * request context to it, then renders TeamPlanPage. Works for anonymous
+ * members and logged-in users alike.
+ */
+function SharedTeamPlanRoute({
+  session,
+  onSessionRefresh,
+  onSessionExpired,
+  dataRevision,
+}: {
+  session: SessionInfo;
+  onSessionRefresh: () => Promise<void>;
+  onSessionExpired: (message: string) => void;
+  dataRevision: number;
+}) {
+  const { projectKey } = useParams();
+  const [phase, setPhase] = useState<"loading" | "ready" | "missing">("loading");
+  const [detail, setDetail] = useState("");
+  useEffect(() => {
+    let active = true;
+    setPhase("loading");
+    setTeamRequestContext(null);
+    api
+      .resolveTeam(projectKey || "")
+      .then((response) => {
+        if (!active) return;
+        setTeamRequestContext(response.team.id);
+        setPhase("ready");
+      })
+      .catch((err) => {
+        if (!active) return;
+        setTeamRequestContext(null);
+        setPhase("missing");
+        setDetail(err instanceof ApiError ? errorMessage(err, "") : "");
+      });
+    return () => {
+      active = false;
+      setTeamRequestContext(null);
+    };
+  }, [projectKey]);
+  if (phase === "loading") {
+    return <div className="state-card">正在加载团队计划…</div>;
+  }
+  if (phase === "missing") {
+    return (
+      <div className="state-card error-state" role="alert">
+        <span className="state-icon" aria-hidden="true" />
+        <span className="eyebrow">TEAM NOT FOUND</span>
+        <h2>未找到该团队</h2>
+        <p>{detail || "分享链接对应的团队不存在或已被删除，请向团队负责人确认链接。"}</p>
+      </div>
+    );
+  }
+  return (
+    <TeamPlanPage
+      session={session}
+      onSessionRefresh={onSessionRefresh}
+      onSessionExpired={onSessionExpired}
+      dataRevision={dataRevision}
+      readOnly
+    />
+  );
+}
+
 function SharedViewerRoutes({
   session,
   role,
@@ -314,6 +390,17 @@ function SharedViewerRoutes({
         }
       />
       <Route
+        path="/team/:projectKey"
+        element={
+          <SharedTeamPlanRoute
+            session={session}
+            onSessionRefresh={onSessionRefresh}
+            onSessionExpired={onSessionExpired}
+            dataRevision={dataRevision}
+          />
+        }
+      />
+      <Route
         path="/board"
         element={
           <BoardPage
@@ -335,24 +422,6 @@ function SharedViewerRoutes({
             dataRevision={dataRevision}
             readOnly
           />
-        }
-      />
-      <Route
-        path="/whiteboard"
-        element={
-          <Suspense
-            fallback={
-              <div className="state-card" data-testid="whiteboard-loading">
-                正在加载规划白板…
-              </div>
-            }
-          >
-            <WhiteboardPage
-              session={session}
-              onSessionExpired={onSessionExpired}
-              dataRevision={dataRevision}
-            />
-          </Suspense>
         }
       />
       <Route path="*" element={<Navigate to="/team" replace />} />
@@ -548,7 +617,7 @@ export default function App() {
     (location.pathname === "/team" ||
       location.pathname === "/board" ||
       location.pathname.startsWith("/board/") ||
-      location.pathname === "/whiteboard")
+      location.pathname.startsWith("/team/"))
   ) {
     return (
       <SharedViewerApp

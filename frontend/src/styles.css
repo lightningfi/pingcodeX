@@ -10669,3 +10669,28 @@ a.source-ticket-chip:hover {
   background: #eaf4ef;
   color: #2f7560;
 }
+
+/* Team token metadata (management-only) */
+.team-token-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 8px 0 2px;
+  padding: 8px 10px;
+  border: 1px dashed rgba(47, 117, 96, 0.35);
+  border-radius: 8px;
+  background: rgba(47, 117, 96, 0.06);
+  color: #56645d;
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.team-token-meta span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.board-card-link .btn {
+  white-space: nowrap;
+}

@@ -100,7 +100,7 @@ export function AccountLoginPage({
             </span>
             <span>
               <strong>登录仅用于管理</strong>
-              <small>团队成员仍可直接打开团队看板与白板链接，无需登录</small>
+              <small>团队成员仍可直接打开分享的团队计划与追溯检查链接，无需登录；规划白板仅登录用户可用</small>
             </span>
           </div>
           <div className="hero-proof">

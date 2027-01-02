@@ -37,6 +37,9 @@ class FakePingCodeClient:
     payload = build_demo(FIXED_TODAY)
     valid_token = "pc-test-token"
 
+    # Paths that simulate a token lacking a specific read scope.
+    denied_paths: set[str] = set()
+
     def __init__(self, base_url, token, **kwargs):
         if token != self.valid_token:
             raise UpstreamError(
@@ -45,6 +48,15 @@ class FakePingCodeClient:
                 "PingCode 个人访问令牌无效、已过期，或未授予所需授权范围。",
             )
         self.base_url = base_url
+
+    async def check_read(self, path, params=None):
+        if path in type(self).denied_paths:
+            raise UpstreamError(
+                403,
+                "PINGCODE_FORBIDDEN",
+                f"PingCode 拒绝访问（HTTP 403）：当前令牌缺少「{path}」权限。",
+            )
+        return None
 
     async def __aenter__(self):
         return self
@@ -85,6 +97,11 @@ class FakePingCodeClient:
         return []
 
     async def get_all(self, path, params=None, **_kwargs):
+        if path == "/v2/pjm/projects":
+            return [
+                {key: value for key, value in project.items() if key != "types"}
+                for project in self.payload["projects"]
+            ]
         if path == "/v2/ship/products":
             return [dict(product) for product in self.payload["ship_products"]]
         if path == "/v2/ship/tickets":
@@ -701,7 +718,6 @@ def test_shared_workspace_setup_unlocks_anonymous_read_only_views(client, monkey
     for path in (
         "/api/board?view=quarter&period=2026-Q4",
         "/api/board/export.csv?view=quarter&period=2026-Q4",
-        "/api/whiteboard",
         "/api/links",
         "/api/link-suggestions",
         "/api/workitems/search?role=task&q=NOVA",
@@ -720,8 +736,12 @@ def test_shared_workspace_setup_unlocks_anonymous_read_only_views(client, monkey
         "scene": {"elements": [], "appState": {}},
         "base_version": 0,
     }
-    # The shared planning whiteboard is editable by all team members (R9a/C25).
-    assert client.put("/api/whiteboard", json=whiteboard).status_code == 200
+    # Planning whiteboards are management-only: anonymous shared viewers are
+    # rejected (team links expose 团队计划 / 追溯检查 only).
+    denied_board = client.put("/api/whiteboard", json=whiteboard)
+    assert denied_board.status_code == 401
+    assert denied_board.json()["error"]["code"] == "WHITEBOARD_LOGIN_REQUIRED"
+    assert client.get("/api/whiteboard").status_code == 401
     feature_id, story_id = FakePingCodeClient.payload["links"][0]
     assert (
         client.post(
@@ -1721,20 +1741,34 @@ def test_anonymous_team_viewer_can_read_and_edit_team_whiteboard(
     assert saved.status_code == 200, saved.text
     assert client.delete("/api/session", headers=headers).status_code == 200
 
-    # Anonymous member: no cookie, team resolved via X-Team-Key header.
+    # Whiteboards are management-only: anonymous shared viewers (even with the
+    # team resolved via X-Team-Key) get a clear login-required error.
     anon_headers = {"X-Team-Key": team_id}
     fetched = client.get("/api/whiteboard", headers=anon_headers)
-    assert fetched.status_code == 200, fetched.text
-    assert fetched.json()["board"]["scene"]["elements"][0]["id"] == "owner-card"
-
+    assert fetched.status_code == 401, fetched.text
+    assert fetched.json()["error"]["code"] == "WHITEBOARD_LOGIN_REQUIRED"
     edited = client.put(
         "/api/whiteboard",
         headers=anon_headers,
         json={"title": "团队白板", "scene": scene("member-card"), "base_version": 1},
     )
-    assert edited.status_code == 200, edited.text
-    assert edited.json()["board"]["version"] == 2
-    assert edited.json()["board"]["scene"]["elements"][0]["id"] == "member-card"
+    assert edited.status_code == 401
+    assert edited.json()["error"]["code"] == "WHITEBOARD_LOGIN_REQUIRED"
+    listed = client.get("/api/whiteboards", headers=anon_headers)
+    assert listed.status_code == 401
+    assert listed.json()["error"]["code"] == "WHITEBOARD_LOGIN_REQUIRED"
+    # The owner's saved scene is untouched by the denied writes: re-login and read.
+    relogin = client.post(
+        "/api/session",
+        json={"token": FakePingCodeClient.valid_token, "base_url": base_url},
+    )
+    assert relogin.status_code == 200, relogin.text
+    owner_read = client.get("/api/whiteboard")
+    assert owner_read.status_code == 200, owner_read.text
+    assert owner_read.json()["board"]["scene"]["elements"][0]["id"] == "owner-card"
+    # Anonymous shared views still work for team links (resolve + board of a
+    # configured team; this team has no settings yet, hence only resolve).
+    assert client.get(f"/api/teams/resolve?key={team_id}").status_code == 200
 
 
 def test_whiteboard_boards_by_quarter_and_personal_boards(client, monkeypatch):
@@ -1857,10 +1891,11 @@ def test_whiteboard_boards_by_quarter_and_personal_boards(client, monkeypatch):
     assert client.patch(f"/api/whiteboards/{doc_id}", json={"title": "hack"}, headers=other_headers).status_code == 403
     assert client.delete(f"/api/whiteboards/{doc_id}", headers=other_headers).status_code == 403
 
-    # Anonymous team viewers cannot open someone else's personal board.
+    # Anonymous team viewers cannot open whiteboards at all (login required).
     assert client.delete("/api/session", headers=other_headers).status_code == 200
     anonymous = client.get(f"/api/whiteboards/{doc_id}", headers={"X-Team-Key": team_id})
-    assert anonymous.status_code == 403
+    assert anonymous.status_code == 401
+    assert anonymous.json()["error"]["code"] == "WHITEBOARD_LOGIN_REQUIRED"
 
 
 def test_whiteboard_realtime_ws_presence_and_element_relay(app, client, monkeypatch):
@@ -1923,14 +1958,17 @@ def test_whiteboard_realtime_ws_presence_and_element_relay(app, client, monkeypa
         assert after["type"] == "presence"
         assert [member["id"] for member in after["clients"]] == ["c1"]
 
-    # Anonymous team viewer can join the same team+quarter room.
+    # Anonymous team viewers are no longer admitted to realtime rooms.
     with StarletteTestClient(app) as anonymous_client:
-        with anonymous_client.websocket_connect(
-            f"/api/ws/whiteboard?kind=team&quarter=2026-Q4&client=a1&team={team_id}"
-        ) as ws:
-            presence = ws.receive_json()
-            assert presence["type"] == "presence"
-            assert presence["clients"][0]["name"].startswith("访客")
+        try:
+            with anonymous_client.websocket_connect(
+                f"/api/ws/whiteboard?kind=team&quarter=2026-Q4&client=a1&team={team_id}"
+            ) as ws:
+                ws.receive_json()
+            raised = False
+        except Exception:
+            raised = True
+        assert raised, "anonymous websocket must be rejected with 4401"
 
 
 def test_owner_switching_to_team_with_expired_credential_falls_back_and_heals(client, monkeypatch):
@@ -2022,31 +2060,33 @@ def test_local_admin_account_login_and_team_data_source_setup(client, monkeypatc
     assert body["active_team"] is None
     headers = {"X-CSRF-Token": body["csrf_token"]}
 
+    # Account-created teams MUST bind a PingCode token at creation time.
+    missing = client.post(
+        "/api/teams", json={"name": "无令牌团队", "description": ""}, headers=headers
+    )
+    assert missing.status_code == 422
+    assert missing.json()["error"]["code"] == "TEAM_TOKEN_REQUIRED"
+
     created = client.post(
-        "/api/teams", json={"name": "账号登录团队", "description": ""}, headers=headers
+        "/api/teams",
+        json={
+            "name": "账号登录团队",
+            "description": "",
+            "token": FakePingCodeClient.valid_token,
+            "token_expires_at": "2027-12-31",
+        },
+        headers=headers,
     )
     assert created.status_code == 200, created.text
     team = created.json()["active_team"]
     assert team["can_manage"] is True
+    assert team["token_expires_at"] == "2027-12-31"
+    assert "项目读取" in team["token_permissions"]
+    assert "产品管理读取" in team["token_permissions"]
+    assert team["token_checked_at"] > 0
     headers = {"X-CSRF-Token": created.json()["csrf_token"]}
 
-    # A fresh account-created team starts without a PingCode token; the owner
-    # supplies one via the team credential endpoint before catalog loading.
-    catalog_before = client.get("/api/catalog?refresh=true")
-    assert catalog_before.status_code == 401
-    assert catalog_before.json()["error"]["code"] == "PINGCODE_UNAUTHORIZED"
-    bound = client.put(
-        f"/api/teams/{team['id']}/credential",
-        json={"token": FakePingCodeClient.valid_token},
-        headers=headers,
-    )
-    assert bound.status_code == 200, bound.text
-
-    switched = client.post(
-        "/api/session/team", json={"team_id": team["id"]}, headers=headers
-    )
-    assert switched.status_code == 200, switched.text
-    headers = {"X-CSRF-Token": switched.json()["csrf_token"]}
+    # The bound token is validated immediately: catalog loading works.
     catalog = client.get("/api/catalog?refresh=true")
     assert catalog.status_code == 200, catalog.text
     assert len(catalog.json()["projects"]) == 3
@@ -2130,7 +2170,9 @@ def test_ldap_user_can_create_own_team_but_cannot_manage_others(client, monkeypa
     assert login.status_code == 200, login.text
     alice_headers = {"X-CSRF-Token": login.json()["csrf_token"]}
     created = client.post(
-        "/api/teams", json={"name": "Alice 团队", "description": ""}, headers=alice_headers
+        "/api/teams",
+        json={"name": "Alice 团队", "description": "", "token": FakePingCodeClient.valid_token},
+        headers=alice_headers,
     )
     assert created.status_code == 200, created.text
     alice_team = created.json()["active_team"]
@@ -2141,7 +2183,9 @@ def test_ldap_user_can_create_own_team_but_cannot_manage_others(client, monkeypa
     login = client.post("/api/auth/login", json={"username": "bob", "password": "bob-pass"})
     bob_headers = {"X-CSRF-Token": login.json()["csrf_token"]}
     created_bob = client.post(
-        "/api/teams", json={"name": "Bob 团队", "description": ""}, headers=bob_headers
+        "/api/teams",
+        json={"name": "Bob 团队", "description": "", "token": FakePingCodeClient.valid_token},
+        headers=bob_headers,
     )
     bob_team = created_bob.json()["active_team"]
     bob_headers = {"X-CSRF-Token": created_bob.json()["csrf_token"]}
@@ -2182,3 +2226,47 @@ def test_ldap_user_can_create_own_team_but_cannot_manage_others(client, monkeypa
     )
     assert denied.status_code == 403
     assert denied.json()["error"]["code"] == "TEAM_OWNER_REQUIRED"
+
+
+def test_team_token_meta_recorded_and_hidden_from_shared_viewers(client, monkeypatch):
+    class PartialTokenClient(FakePingCodeClient):
+        denied_paths = {"/v2/ship/ideas", "/v2/relations"}
+
+    monkeypatch.setattr(main_module, "PingCodeClient", PartialTokenClient)
+    base_url = "https://pingcode.corp.test"
+    setup = client.post(
+        "/api/setup/connect",
+        json={"token": FakePingCodeClient.valid_token, "base_url": base_url},
+    )
+    assert setup.status_code == 200, setup.text
+    team_id = setup.json()["active_team"]["id"]
+    headers = {"X-CSRF-Token": setup.json()["csrf_token"]}
+
+    # Replacing the team credential records expiry + confirmed permissions.
+    updated = client.put(
+        f"/api/teams/{team_id}/credential",
+        json={
+            "token": FakePingCodeClient.valid_token,
+            "token_expires_at": "2027-06-30",
+        },
+        headers=headers,
+    )
+    assert updated.status_code == 200, updated.text
+    team = updated.json()["team"]
+    assert team["token_expires_at"] == "2027-06-30"
+    assert team["token_checked_at"] > 0
+    perms = team["token_permissions"]
+    assert "项目读取" in perms
+    assert "迭代读取" in perms
+    # The scopes the token lacks are simply absent from the confirmed list.
+    assert "产品管理 · 需求读取" not in perms
+    assert "产品管理 · 需求关联读取" not in perms
+
+    # Shared viewers / anonymous requests never receive token metadata.
+    assert client.delete("/api/session", headers=headers).status_code == 200
+    resolved = client.get(f"/api/teams/resolve?key={team_id}")
+    assert resolved.status_code == 200, resolved.text
+    public = resolved.json()["team"]
+    assert "token_permissions" not in public
+    assert "token_expires_at" not in public
+    assert "token_checked_at" not in public

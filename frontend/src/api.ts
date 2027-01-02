@@ -159,10 +159,10 @@ export const api = {
       method: "PUT",
       body: JSON.stringify(payload),
     }),
-  updateTeamCredential: (teamId: string, token: string) =>
+  updateTeamCredential: (teamId: string, token: string, expiresAt?: string) =>
     request<{ team: TeamSummary }>(`/teams/${encodeURIComponent(teamId)}/credential`, {
       method: "PUT",
-      body: JSON.stringify({ token }),
+      body: JSON.stringify({ token, token_expires_at: expiresAt || "" }),
     }),
   deleteTeam: (teamId: string) =>
     request<{ ok: boolean }>(`/teams/${encodeURIComponent(teamId)}`, {

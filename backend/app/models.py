@@ -112,6 +112,12 @@ class TeamCreate(BaseModel):
 
     name: str = Field(min_length=1, max_length=60)
     description: str = Field(default="", max_length=200)
+    # Optional PingCode PAT bound at creation. Required for account (LDAP /
+    # local-admin) sessions, which hold no team data token of their own.
+    token: str = Field(default="", max_length=4096)
+    # Free-form expiry date shown in the PingCode token UI ("YYYY-MM-DD");
+    # the Open API does not expose token expiry, so the operator records it.
+    token_expires_at: str = Field(default="", max_length=32)
 
     @field_validator("name")
     @classmethod
@@ -138,6 +144,7 @@ class TeamCredentialUpdate(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
 
     token: str = Field(min_length=8, max_length=4096)
+    token_expires_at: str = Field(default="", max_length=32)
 
 
 class WhiteboardSave(BaseModel):

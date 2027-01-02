@@ -361,11 +361,17 @@ export interface TeamSummary {
   logo_updated_at: number;
   created_at: number;
   updated_at: number;
+  /** Management-only token metadata (recorded at bind/update time). */
+  token_expires_at?: string;
+  token_permissions?: string[];
+  token_checked_at?: number;
 }
 
 export interface TeamPayload {
   name: string;
   description: string;
+  token?: string;
+  token_expires_at?: string;
 }
 
 export interface WorkitemType {

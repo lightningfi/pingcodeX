@@ -41,12 +41,9 @@ import {
   api,
   errorMessage,
   getTeamRequestContext,
-  readStoredTeamKey,
-  setTeamRequestContext,
 } from "../api";
 import { NodeInspector } from "../components/NodeInspector";
 import { useToast } from "../components/Toast";
-import { setBrandOverrideTeam } from "../teamBrand";
 import type {
   BoardResponse,
   PlanNode,
@@ -768,18 +765,6 @@ export default function WhiteboardPage({
   const [selectedCard, setSelectedCard] = useState<SelectedCard | null>(null);
   const [inspectorNode, setInspectorNode] = useState<PlanNode | null>(null);
 
-  // Anonymous members open this page from their team board; restore that team
-  // context (and its branding) so they edit the right team's whiteboard.
-  useEffect(() => {
-    if (session.authenticated) return;
-    const storedKey = readStoredTeamKey();
-    if (!storedKey) return;
-    setTeamRequestContext(storedKey);
-    api
-      .resolveTeam(storedKey)
-      .then((response) => setBrandOverrideTeam(response.team))
-      .catch(() => undefined);
-  }, [session.authenticated]);
 
   // Realtime collaboration (R9e): relay element snapshots + presence in a room.
   useEffect(() => {

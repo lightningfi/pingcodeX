@@ -196,6 +196,7 @@ export function SettingsPage({
   const [deliveryMode, setDeliveryMode] = useState<DeliveryMode>("relation");
   const [credentialOpen, setCredentialOpen] = useState(false);
   const [credentialToken, setCredentialToken] = useState("");
+  const [credentialExpires, setCredentialExpires] = useState("");
   const [credentialSaving, setCredentialSaving] = useState(false);
   const [credentialError, setCredentialError] = useState<string | null>(null);
   const [credentialSuccess, setCredentialSuccess] = useState<string | null>(null);
@@ -516,11 +517,12 @@ export function SettingsPage({
     setCredentialSuccess(null);
     let saved = false;
     try {
-      await api.updateTeamCredential(team.id, token);
+      await api.updateTeamCredential(team.id, token, credentialExpires);
       saved = true;
       await api.switchTeam(team.id);
       await onSessionRefresh();
       setCredentialToken("");
+      setCredentialExpires("");
       setCredentialSuccess(
         "当前团队的令牌已更新并通过目录读取验证，且已绑定到当前团队；之后也可用它登录进入该团队。其他团队不受影响。",
       );
@@ -564,6 +566,27 @@ export function SettingsPage({
 
   const credentialForm = !session.demo && session.can_manage ? (
     <div className="team-credential-form" data-testid="team-credential-form">
+      {session.active_team &&
+      ((session.active_team.token_permissions?.length ?? 0) > 0 ||
+        session.active_team.token_checked_at) ? (
+        <div className="team-token-meta" data-testid="team-token-meta">
+          <span>
+            令牌有效期：{session.active_team.token_expires_at || "未记录"}
+          </span>
+          <span>
+            已确认权限：
+            {session.active_team.token_permissions?.length
+              ? session.active_team.token_permissions.join("、")
+              : "待校验"}
+          </span>
+          {session.active_team.token_checked_at ? (
+            <span>
+              最近校验：
+              {new Date(session.active_team.token_checked_at * 1000).toLocaleString("zh-CN")}
+            </span>
+          ) : null}
+        </div>
+      ) : null}
       <label htmlFor="team-credential-token">新的个人访问令牌</label>
       <input
         id="team-credential-token"
@@ -580,9 +603,18 @@ export function SettingsPage({
         placeholder="仅用于当前团队，保存后不回显"
         disabled={credentialSaving}
       />
+      <label htmlFor="team-credential-expires-input">令牌有效期（选填）</label>
+      <input
+        id="team-credential-expires-input"
+        data-testid="team-credential-expires-input"
+        type="date"
+        value={credentialExpires}
+        onChange={(event) => setCredentialExpires(event.target.value)}
+        disabled={credentialSaving}
+      />
       <p>
-        只替换当前团队的数据读取令牌，并立即验证目录读取权限；个人身份由当前 Scrum Master
-        会话确认，只需项目、产品等读取权限，不会改变其他团队。
+        只替换当前团队的数据读取令牌，并立即验证目录读取权限、记录该令牌确认过的权限与有效期；
+        个人身份由当前会话确认，不会改变其他团队。PingCode 创建令牌时会显示有效期，建议一并记录。
       </p>
       {credentialError ? (
         <span

@@ -92,6 +92,9 @@ class Database:
                     logo_mime TEXT NOT NULL DEFAULT '',
                     logo_blob BLOB,
                     logo_updated_at REAL NOT NULL DEFAULT 0,
+                    token_expires_at TEXT NOT NULL DEFAULT '',
+                    token_permissions TEXT NOT NULL DEFAULT '',
+                    token_checked_at REAL NOT NULL DEFAULT 0,
                     created_at REAL NOT NULL,
                     updated_at REAL NOT NULL
                 );
@@ -276,6 +279,18 @@ class Database:
             if "logo_updated_at" not in team_columns:
                 conn.execute(
                     "ALTER TABLE teams ADD COLUMN logo_updated_at REAL NOT NULL DEFAULT 0"
+                )
+            if "token_expires_at" not in team_columns:
+                conn.execute(
+                    "ALTER TABLE teams ADD COLUMN token_expires_at TEXT NOT NULL DEFAULT ''"
+                )
+            if "token_permissions" not in team_columns:
+                conn.execute(
+                    "ALTER TABLE teams ADD COLUMN token_permissions TEXT NOT NULL DEFAULT ''"
+                )
+            if "token_checked_at" not in team_columns:
+                conn.execute(
+                    "ALTER TABLE teams ADD COLUMN token_checked_at REAL NOT NULL DEFAULT 0"
                 )
             conn.execute(
                 "UPDATE teams SET created_by_id = configured_by_id, "
@@ -914,6 +929,30 @@ class Database:
                 (sealed_token, configured_by_id, configured_by_name, now, team_id),
             )
         return cursor.rowcount > 0
+
+    def save_team_token_meta(
+        self,
+        team_id: str,
+        expires_at: str,
+        permissions: list[str],
+        checked_at: float | None = None,
+        now: float | None = None,
+    ) -> None:
+        """Record a team token's expiry date and the read permissions it confirmed."""
+
+        now = now if now is not None else time.time()
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "UPDATE teams SET token_expires_at = ?, token_permissions = ?, "
+                "token_checked_at = ?, updated_at = ? WHERE id = ?",
+                (
+                    (expires_at or "").strip(),
+                    json.dumps(list(permissions), ensure_ascii=False),
+                    float(checked_at if checked_at is not None else now),
+                    now,
+                    team_id,
+                ),
+            )
 
     def delete_team(self, team_id: str) -> bool:
         with self._lock, self._connect() as conn:

@@ -471,7 +471,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                             "role": role,
                         }
                     )
-        return {
+        can_manage = can_manage_team(team, viewer) if viewer is not None else False
+        result = {
             "id": team["id"],
             "name": team["name"],
             "description": team["description"],
@@ -482,12 +483,25 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "synced_items": meta.get("synced_items") or 0,
             "projects": projects,
             "created_by_name": team.get("created_by_name") or team["configured_by_name"],
-            "can_manage": can_manage_team(team, viewer) if viewer is not None else False,
+            "can_manage": can_manage,
             "has_logo": bool(team.get("logo_mime")),
             "logo_updated_at": float(team.get("logo_updated_at") or 0),
             "created_at": team["created_at"],
             "updated_at": team["updated_at"],
         }
+        if can_manage:
+            # Token metadata (recorded expiry + confirmed read permissions) is
+            # management-only information; shared viewers never receive it.
+            try:
+                permissions = json.loads(team.get("token_permissions") or "[]")
+            except (TypeError, ValueError):
+                permissions = []
+            if not isinstance(permissions, list):
+                permissions = []
+            result["token_expires_at"] = str(team.get("token_expires_at") or "")
+            result["token_permissions"] = [str(item) for item in permissions]
+            result["token_checked_at"] = float(team.get("token_checked_at") or 0)
+        return result
 
     def team_session_payload(team: dict[str, Any]) -> dict[str, Any]:
         try:
@@ -719,17 +733,28 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
         return session
 
-    def whiteboard_editor_session(
-        request: Request, session: dict[str, Any] = Depends(viewer_session)
+    def whiteboard_view_session(
+        session: dict[str, Any] = Depends(viewer_session),
     ) -> dict[str, Any]:
-        """All team members (including anonymous viewers) may edit the team whiteboard.
+        """Whiteboards are management-only: anonymous shared viewers get a clear 401.
 
-        Anonymous viewers resolve their team via X-Team-Key and have no CSRF
-        token; cookie sessions still must present the CSRF header.
+        Shared team links expose 团队计划 and 追溯检查 only; planning whiteboards
+        require a logged-in session (account or PingCode token).
         """
 
         if session.get("_shared_viewer"):
-            return session
+            raise AppError(
+                401,
+                "WHITEBOARD_LOGIN_REQUIRED",
+                "规划白板仅对登录用户开放，请先使用账号或 PingCode 令牌登录。",
+            )
+        return session
+
+    def whiteboard_editor_session(
+        request: Request, session: dict[str, Any] = Depends(whiteboard_view_session)
+    ) -> dict[str, Any]:
+        """Logged-in team members may edit whiteboards (CSRF-protected)."""
+
         supplied = request.headers.get("x-csrf-token", "")
         expected = str(session.get("csrf") or "")
         if not expected or not hmac.compare_digest(supplied, expected):
@@ -1094,6 +1119,64 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         ]
         return create_session_response(payload, {"permission_checks": permission_checks})
 
+    async def probe_token_permissions(client: PingCodeClient) -> list[dict[str, Any]]:
+        """Cheap single-page probes recording which PingCode scopes the token has.
+
+        The Open API does not expose token introspection, so the confirmed
+        permission list is derived from the same endpoints the app itself uses.
+        """
+
+        checks: list[dict[str, Any]] = []
+
+        async def probe(
+            key: str, label: str, path: str, params: dict[str, Any] | None = None
+        ) -> None:
+            try:
+                await client.check_read(path, params)
+            except UpstreamError as exc:
+                checks.append({"key": key, "label": label, "ok": False, "detail": str(exc.message)[:160]})
+                return
+            checks.append({"key": key, "label": label, "ok": True, "detail": ""})
+
+        async def first_id(path: str, params: dict[str, Any] | None = None) -> str:
+            try:
+                rows = await client.get_all(path, params, page_size=1, max_pages=1)
+            except Exception:  # noqa: BLE001 - probe only; missing ids skip sub-checks
+                return ""
+            if rows and isinstance(rows[0], dict):
+                return str(rows[0].get("id") or "")
+            return ""
+
+        await probe("identity", "个人身份读取", "/v2/myself")
+        await probe("projects", "项目读取", "/v2/pjm/projects")
+        project_id = await first_id("/v2/pjm/projects")
+        if project_id:
+            await probe("workitems", "工作项读取", "/v2/pjm/workitems", {"project_id": project_id})
+            await probe("sprints", "迭代读取", "/v2/pjm/sprints", {"project_id": project_id})
+        await probe("products", "产品管理读取", "/v2/ship/products")
+        product_id = await first_id("/v2/ship/products")
+        if product_id:
+            await probe("tickets", "产品管理 · 工单读取", "/v2/ship/tickets", {"product_id": product_id})
+            await probe("ideas", "产品管理 · 需求读取", "/v2/ship/ideas", {"product_id": product_id})
+            idea_id = await first_id(
+                "/v2/ship/ideas", {"product_id": product_id}
+            )
+            if idea_id:
+                await probe(
+                    "relations",
+                    "产品管理 · 需求关联读取",
+                    "/v2/relations",
+                    {
+                        "principal_type": "idea",
+                        "principal_id": idea_id,
+                        "target_type": "ticket",
+                    },
+                )
+        return checks
+
+    def confirmed_permission_labels(checks: list[dict[str, Any]]) -> list[str]:
+        return [str(check["label"]) for check in checks if check.get("ok")]
+
     # -------------------------------------------------------------------- teams
     def ensure_team_name_available(name: str, exclude_id: str | None = None) -> str:
         normalized = normalise_team_key(name)
@@ -1189,20 +1272,31 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return True
 
     @app.post("/api/teams")
-    def create_team(
+    async def create_team(
         body: TeamCreate, session: dict[str, Any] = Depends(current_session)
     ) -> JSONResponse:
         if session.get("demo"):
             raise AppError(409, "TEAM_CREATE_DEMO_UNSUPPORTED", "演示工作区不支持创建团队。")
         normalized = ensure_team_name_available(body.name)
+        auth_kind = str(session.get("auth_kind") or "pingcode")
+        token = body.token.strip()
+        if auth_kind == "user" and not token:
+            raise AppError(
+                422,
+                "TEAM_TOKEN_REQUIRED",
+                "账号创建团队必须绑定该团队的 PingCode 个人访问令牌：请先在 PingCode「个人设置 → "
+                "个人访问令牌」创建只读令牌（需项目/产品读取权限），再回到这里填写。",
+            )
         team_id = uuid.uuid4().hex[:12]
         workspace_key = f"team:{team_id}"
         db.ensure_workspace(workspace_key)
         user = session.get("user") if isinstance(session.get("user"), dict) else {}
         # Account sessions hold per-team data tokens only transiently; a new
-        # team must start with its own blank credential, not inherit the token
-        # currently loaded for another team.
-        initial_token = "" if session.get("auth_kind") == "user" else str(session.get("token") or "")
+        # team starts with the token provided here (or the login token for
+        # legacy PingCode-token sessions), never with another team's token.
+        initial_token = token or (
+            "" if auth_kind == "user" else str(session.get("token") or "")
+        )
         sealed_payload = {
             "token": initial_token,
             "base_url": str(session.get("base_url") or default_base_url()),
@@ -1210,6 +1304,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "demo": False,
             "user": user,
         }
+        # A token pasted at creation time is validated up front so the team is
+        # never created with a dead credential; the login token of a PingCode
+        # session was already validated during login and only needs probing.
+        permission_checks: list[dict[str, Any]] = []
+        if token:
+            await fetch_catalog(sealed_payload)
+            async with new_client(sealed_payload) as client:
+                permission_checks = await probe_token_permissions(client)
+        elif initial_token:
+            async with new_client(sealed_payload) as client:
+                permission_checks = await probe_token_permissions(client)
         sealed = cipher.encrypt(json.dumps(sealed_payload, ensure_ascii=False))
         db.create_team(
             team_id,
@@ -1224,10 +1329,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
         if session.get("user_id"):
             db.ensure_team_owner(team_id, str(session["user_id"]))
+        if initial_token:
+            db.save_team_token_meta(
+                team_id,
+                body.token_expires_at if token else "",
+                confirmed_permission_labels(permission_checks),
+            )
         payload = {**sealed_payload, "active_team_id": team_id}
         if session.get("user_id"):
             payload["user_id"] = session.get("user_id")
-            payload["auth_kind"] = session.get("auth_kind") or "pingcode"
+            payload["auth_kind"] = auth_kind
         return create_session_response(payload)
 
     @app.put("/api/teams/{team_id}")
@@ -1283,11 +1394,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # Validate the same catalog permissions the team needs before replacing
         # its credential. A failed request leaves the previous token untouched.
         await fetch_catalog(payload)
+        async with new_client(payload) as client:
+            permission_checks = await probe_token_permissions(client)
         sealed = cipher.encrypt(json.dumps(payload, ensure_ascii=False))
         user_id = str(user.get("id") or "")
         user_name = str(user.get("name") or "")
         if not db.update_team_credentials(team_id, sealed, user_id, user_name):
             raise AppError(404, "TEAM_NOT_FOUND", "团队不存在或已被删除。")
+        db.save_team_token_meta(
+            team_id,
+            body.token_expires_at,
+            confirmed_permission_labels(permission_checks),
+        )
         shared = db.get_shared_workspace()
         if shared and shared["workspace_key"] == team["workspace_key"]:
             # Keep the legacy shared-workspace fallback in sync with the default
@@ -2088,7 +2206,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/whiteboard")
     def get_whiteboard(
         quarter: str | None = None,
-        session: dict[str, Any] = Depends(viewer_session),
+        session: dict[str, Any] = Depends(whiteboard_view_session),
     ) -> dict[str, Any]:
         """Team shared whiteboard for one quarter (default: team current quarter)."""
         target = validate_quarter(quarter) or default_team_quarter(session)
@@ -2165,7 +2283,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/whiteboards")
     def list_whiteboards(
-        session: dict[str, Any] = Depends(viewer_session),
+        session: dict[str, Any] = Depends(whiteboard_view_session),
     ) -> dict[str, Any]:
         workspace_key = session["workspace_key"]
         user_id = session_user_id(session)
@@ -2221,7 +2339,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/whiteboards/{doc_id}")
     def get_whiteboard_doc(
         doc_id: str,
-        session: dict[str, Any] = Depends(viewer_session),
+        session: dict[str, Any] = Depends(whiteboard_view_session),
     ) -> dict[str, Any]:
         doc = ensure_doc_visible(db.get_whiteboard_doc(doc_id), session)
         return {"board": whiteboard_doc_public(doc, session_user_id(session))}
@@ -2231,7 +2349,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         doc_id: str,
         body: WhiteboardSave,
         request: Request,
-        session: dict[str, Any] = Depends(viewer_session),
+        session: dict[str, Any] = Depends(whiteboard_view_session),
     ) -> dict[str, Any]:
         doc = ensure_doc_visible(db.get_whiteboard_doc(doc_id), session)
         ensure_whiteboard_csrf(request, session)
@@ -2300,22 +2418,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     payload = None
                 if isinstance(payload, dict) and payload.get("workspace_key"):
                     return payload
-        team_id = websocket.query_params.get("team") or ""
-        if team_id:
-            team = db.get_team(team_id)
-            if team is not None:
-                payload = team_session_payload(team)
-                payload["_shared_viewer"] = True
-                return payload
-        shared = db.get_shared_workspace()
-        if shared:
-            try:
-                payload = json.loads(cipher.decrypt(shared["sealed_token"]))
-            except (AppError, json.JSONDecodeError, TypeError):
-                payload = None
-            if isinstance(payload, dict) and payload.get("workspace_key"):
-                payload["_shared_viewer"] = True
-                return payload
+        # Whiteboards are management-only: anonymous shared viewers (team id
+        # query param or legacy shared workspace) must not join realtime rooms.
         return None
 
     @app.websocket("/api/ws/whiteboard")

@@ -680,3 +680,10 @@ Authorization: Bearer {access_token}
 - 团队权限改为按 `team_members(team_id, user_id, role)` 与 `users.is_platform_admin` 判定；`teams` 中历史 `created_by_id` 会迁移为 `source=pingcode` 用户的 `owner` 成员关系；`team_public.can_manage` 对平台管理员恒为 `true`。
 - 账号会话创建的团队初始数据令牌为空，需调用 `PUT /api/teams/{team_id}/credential` 绑定该团队 PingCode PAT；账号会话切换团队（`POST /api/session/team`）严格使用目标团队已存令牌，不跨团队回退/写入令牌。
 - LDAP/AD 配置为服务端环境变量（`LDAP_SERVER_URL`、`LDAP_BASE_DN`、`LDAP_BIND_DN`、`LDAP_BIND_PASSWORD`、`LDAP_USER_FILTER`、`LDAP_USER_DN_TEMPLATE`、`LDAP_REQUIRED_GROUP_DN`、`LDAP_TLS_VERIFY`、`LDAP_CA_CERT`、`LDAP_START_TLS` 等），详见 `DEPLOYMENT.md`。
+
+### 1.6.5 团队令牌必填、令牌元数据与白板可见性（2027-01-02）
+
+- `POST /api/teams` 请求新增可选 `token` 与 `token_expires_at`；`auth_kind=user` 会话缺失 `token` 返回 `422 TEAM_TOKEN_REQUIRED`。显式令牌创建前校验（失败 401/403 不建团队），成功后记录权限探测结果。
+- `PUT /api/teams/{team_id}/credential` 请求新增可选 `token_expires_at`；成功后同样记录令牌元数据。
+- `team_public`（`/api/teams`、`/api/teams/resolve`、切换/创建响应中的 `active_team`）对 `can_manage` 查看者新增 `token_expires_at: string`、`token_permissions: string[]`、`token_checked_at: number`；其他查看者不含这些字段。
+- 白板接口鉴权收紧：匿名团队视图访问 `GET/PUT /api/whiteboard`、`GET /api/whiteboards`、`GET/PUT /api/whiteboards/{id}` 返回 `401 WHITEBOARD_LOGIN_REQUIRED`；`WS /api/ws/whiteboard` 拒绝匿名连接（4401）。分享链接 `GET /api/teams/resolve`、`GET /api/board`（含 `/team/<团队名>` 所需的解析）行为不变。

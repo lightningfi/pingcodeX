@@ -59,6 +59,8 @@ export function TeamsPage({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
+  const [teamToken, setTeamToken] = useState("");
+  const [tokenExpires, setTokenExpires] = useState("");
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [busyTeamId, setBusyTeamId] = useState<string | null>(null);
@@ -139,6 +141,8 @@ export function TeamsPage({
   const resetForm = () => {
     setEditingId(null);
     setName("");
+    setTeamToken("");
+    setTokenExpires("");
     setDescription("");
     setFormError(null);
   };
@@ -174,6 +178,14 @@ export function TeamsPage({
       name: name.trim(),
       description: description.trim(),
     };
+    if (!editingId) {
+      if (session.auth_kind === "user" && !teamToken.trim()) {
+        setFormError("账号创建团队必须填写该团队的 PingCode 个人访问令牌（需项目/产品读取权限）。");
+        return;
+      }
+      payload.token = teamToken.trim();
+      payload.token_expires_at = tokenExpires.trim();
+    }
     setSaving(true);
     try {
       if (editingId) {
@@ -248,11 +260,16 @@ export function TeamsPage({
     }
   };
 
-  const copyLink = async (teamName: string) => {
-    const url = `${shareOrigin(session.lan_addresses)}${boardPath(teamName)}`;
+  const copyShareLink = async (teamName: string, kind: "board" | "plan") => {
+    const path =
+      kind === "board"
+        ? boardPath(teamName)
+        : `/team/${encodeURIComponent(teamName)}`;
+    const label = kind === "board" ? "追溯检查" : "团队计划";
+    const url = `${shareOrigin(session.lan_addresses)}${path}`;
     try {
       await navigator.clipboard.writeText(url);
-      notify(`已复制团队「${teamName}」的成员直达链接`, "success");
+      notify(`已复制团队「${teamName}」的${label}分享链接`, "success");
     } catch {
       notify("复制失败，请手动复制地址栏中的链接", "error");
     }
@@ -352,6 +369,46 @@ export function TeamsPage({
                   autoComplete="off"
                 />
               </div>
+              {!editingId ? (
+                <>
+                  <div className="form-field">
+                    <label htmlFor="team-token-input">
+                      PingCode 个人访问令牌{session.auth_kind === "user" ? "（必填）" : "（可选）"}
+                    </label>
+                    <input
+                      id="team-token-input"
+                      data-testid="team-token-input"
+                      type="password"
+                      value={teamToken}
+                      onChange={(event) => {
+                        setTeamToken(event.target.value);
+                        setFormError(null);
+                      }}
+                      placeholder="粘贴该团队自己的 pcpat_… 令牌"
+                      autoComplete="new-password"
+                      spellCheck={false}
+                    />
+                    <p className="field-help">
+                      {session.auth_kind === "user"
+                        ? "账号登录创建团队必须绑定该团队的 PingCode 令牌（需项目 / 产品读取权限），创建时会立即校验并记录已确认的权限。"
+                        : "留空则沿用当前登录的 PingCode 令牌；填写则以该令牌作为这个团队的数据源凭据。"}
+                    </p>
+                  </div>
+                  <div className="form-field">
+                    <label htmlFor="team-token-expires-input">令牌有效期（选填）</label>
+                    <input
+                      id="team-token-expires-input"
+                      data-testid="team-token-expires-input"
+                      type="date"
+                      value={tokenExpires}
+                      onChange={(event) => setTokenExpires(event.target.value)}
+                    />
+                    <p className="field-help">
+                      PingCode 创建令牌时会显示有效期；Open API 不会返回该值，请在此记录，便于到期前更换。
+                    </p>
+                  </div>
+                </>
+              ) : null}
               {editingId ? (
                 <div className="form-field team-logo-field">
                   <span className="team-logo-field-label">团队 Logo</span>
@@ -489,13 +546,42 @@ export function TeamsPage({
                       <button
                         type="button"
                         className="btn btn-quiet btn-small"
-                        onClick={() => void copyLink(team.name)}
+                        onClick={() => void copyShareLink(team.name, "board")}
                         data-testid={`copy-team-${team.id}`}
+                        title="复制追溯检查分享链接（无需登录，只读）"
                       >
                         <Copy size={14} aria-hidden="true" />
-                        复制成员链接
+                        复制追溯链接
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-quiet btn-small"
+                        onClick={() => void copyShareLink(team.name, "plan")}
+                        data-testid={`copy-plan-link-${team.id}`}
+                        title="复制团队计划分享链接（无需登录，只读）"
+                      >
+                        <Copy size={14} aria-hidden="true" />
+                        复制计划链接
                       </button>
                     </div>
+                    {team.can_manage ? (
+                      <div className="team-token-meta" data-testid={`team-token-meta-${team.id}`}>
+                        <span>
+                          令牌有效期：
+                          {team.token_expires_at || "未记录"}
+                          {team.token_expires_at ? "" : "（建议在创建/换令牌时填写）"}
+                        </span>
+                        <span>
+                          已确认权限：
+                          {team.token_permissions && team.token_permissions.length > 0
+                            ? team.token_permissions.join("、")
+                            : "待校验"}
+                        </span>
+                        {team.token_checked_at ? (
+                          <span>最近校验：{formatUpdatedAt(team.token_checked_at)}</span>
+                        ) : null}
+                      </div>
+                    ) : null}
                     <div className="board-card-meta">
                       <span>
                         {team.configured
