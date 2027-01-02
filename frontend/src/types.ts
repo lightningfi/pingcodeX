@@ -289,10 +289,18 @@ export interface PermissionCheck {
 }
 
 /** The demo login replaces this response shape atomically. */
+export interface LoginMethods {
+  local_admin: boolean;
+  ldap: boolean;
+  pingcode: boolean;
+}
+
 export interface SessionBase {
   allow_demo: boolean;
   shared: SharedWorkspaceInfo;
   lan_addresses?: string[];
+  login_methods?: LoginMethods;
+  auth_kind?: string;
 }
 
 export interface AnonymousSession extends SessionBase {

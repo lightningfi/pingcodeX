@@ -16,6 +16,7 @@ import { BrandGlyph } from "./components/Brand";
 import { BoardPage } from "./pages/BoardPage";
 import { LinksPage } from "./pages/LinksPage";
 import { RoleEntryPage } from "./pages/RoleEntryPage";
+import { AccountLoginPage } from "./pages/AccountLoginPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { SetupPage } from "./pages/SetupPage";
 import { TeamPlanPage } from "./pages/TeamPlanPage";
@@ -233,7 +234,7 @@ function AuthenticatedApp({
     !session.workspace.has_settings &&
     location.pathname !== "/settings" &&
     location.pathname !== "/teams";
-  const managementPath = ["/whiteboard", "/links", "/settings", "/teams"].includes(location.pathname);
+  const managementPath = ["/whiteboard", "/links", "/settings"].includes(location.pathname);
   return (
     <RefreshSyncProvider
       workspaceKey={workspaceKey}
@@ -514,6 +515,15 @@ export default function App() {
   }
 
   const sharedReady = session.shared.configured;
+  if (location.pathname === "/login") {
+    return (
+      <AccountLoginPage
+        session={session}
+        notice={notice}
+        onAuthenticated={handleAuthenticated}
+      />
+    );
+  }
   if (location.pathname === "/setup") {
     return (
       <SetupPage

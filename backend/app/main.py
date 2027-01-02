@@ -31,6 +31,7 @@ from .db import Database
 from .demo_data import DEMO_WORKSPACE, demo_user, seed_demo
 from .errors import AppError, UpstreamError
 from .models import (
+    AuthLogin,
     CurrentPeriodUpdate,
     LinkCreate,
     SessionCreate,
@@ -46,6 +47,7 @@ from .models import (
     normalise_team_key,
 )
 from .pingcode import PingCodeClient
+from . import ldap_auth
 from .planning import (
     build_board,
     preferred_quarter_id,
@@ -56,7 +58,9 @@ from .planning import (
 from .refresh_jobs import RefreshJobManager, SyncJob
 from .security import (
     TokenCipher,
+    hash_password,
     hash_secret,
+    verify_password,
     new_secret,
     normalize_base_url,
     workspace_key_for,
@@ -360,11 +364,52 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         return str(team.get("created_by_id") or team.get("configured_by_id") or "")
 
+    def public_user(user_row: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "id": str(user_row.get("id") or ""),
+            "name": str(user_row.get("display_name") or user_row.get("username") or "用户"),
+            "username": str(user_row.get("username") or ""),
+            "email": user_row.get("email") or None,
+        }
+
+    def ensure_pingcode_user(user: dict[str, Any]) -> dict[str, Any] | None:
+        external = str(user.get("id") or "").strip()
+        if not external:
+            return None
+        return db.upsert_external_user(
+            "pingcode",
+            external,
+            str(user.get("username") or external),
+            str(user.get("name") or ""),
+            str(user.get("email") or ""),
+        )
+
     def can_manage_team(team: dict[str, Any] | None, payload: dict[str, Any]) -> bool:
         if payload.get("demo"):
             return True
         if payload.get("_shared_viewer"):
             return False
+        user_id = str(payload.get("user_id") or "")
+        if user_id:
+            user_row = db.get_user(user_id)
+            if user_row is not None:
+                if int(user_row.get("is_platform_admin") or 0):
+                    return True
+                if team is not None:
+                    role = db.get_team_member_role(team["id"], user_id)
+                    if role in ("owner", "admin"):
+                        return True
+                    owner = team_owner_id(team)
+                    if (
+                        user_row.get("source") == "pingcode"
+                        and str(user_row.get("external_id") or "")
+                        and owner == str(user_row.get("external_id"))
+                        and bool(owner)
+                    ):
+                        return True
+                return False
+        # Legacy sessions created before the users table fall back to comparing
+        # the embedded PingCode user id with the team creator.
         if team is None:
             return can_manage_shared(payload)
         owner = team_owner_id(team)
@@ -378,7 +423,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return True
         if payload.get("_shared_viewer"):
             return False
-        team = db.get_team_by_workspace(str(payload.get("workspace_key") or ""))
+        workspace_key = str(payload.get("workspace_key") or "")
+        team = db.get_team_by_workspace(workspace_key) if workspace_key else None
+        if team is None:
+            if workspace_key.startswith("pc:"):
+                return can_manage_shared(payload)
+            if str(payload.get("user_id") or ""):
+                user_row = db.get_user(str(payload["user_id"]))
+                return bool(user_row and int(user_row.get("is_platform_admin") or 0))
+            return False
         return can_manage_team(team, payload)
 
     def ensure_team_owner(session: dict[str, Any], team: dict[str, Any]) -> None:
@@ -445,7 +498,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "TEAM_TOKEN_INVALID",
                 "团队凭据已不可用，请 Scrum Master 重新登录并更新令牌。",
             ) from exc
-        if not isinstance(payload, dict) or not payload.get("token"):
+        if not isinstance(payload, dict):
             raise AppError(
                 401,
                 "TEAM_TOKEN_INVALID",
@@ -528,6 +581,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         team = db.get_team(str(team_id))
         return team_public(team, payload) if team else None
 
+    def login_methods() -> dict[str, bool]:
+        return {
+            "local_admin": True,
+            "ldap": ldap_auth.ldap_configured(settings),
+            "pingcode": True,
+        }
+
     def unauth_payload() -> dict[str, Any]:
         return {
             "authenticated": False,
@@ -535,6 +595,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "default_base_url": default_base_url(),
             "lan_addresses": lan_addresses(),
             "shared": shared_workspace_info(),
+            "login_methods": login_methods(),
         }
 
     def session_public(payload: dict[str, Any]) -> dict[str, Any]:
@@ -549,6 +610,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "timezone": settings.plan_timezone,
             "lan_addresses": lan_addresses(),
             "shared": shared_workspace_info(),
+            "login_methods": login_methods(),
+            "auth_kind": payload.get("auth_kind") or "pingcode",
             "can_manage": can_manage_workspace(payload),
             "active_team": active_team_public(payload),
         }
@@ -626,12 +689,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             payload = team_session_payload(team)
             cookie = optional_cookie_session(request)
             if cookie is not None and (cookie.get("demo") or can_manage_team(team, cookie)):
-                return {
+                merged = {
                     **payload,
                     "user": cookie.get("user", payload.get("user")),
                     "csrf": cookie.get("csrf", payload.get("csrf")),
                     "demo": bool(cookie.get("demo")),
                 }
+                if cookie.get("user_id"):
+                    merged["user_id"] = cookie["user_id"]
+                    merged["auth_kind"] = cookie.get("auth_kind") or "user"
+                return merged
             payload["_shared_viewer"] = True
             return payload
         payload = optional_cookie_session(request)
@@ -669,7 +736,65 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise AppError(403, "CSRF_INVALID", "请求校验失败，请刷新页面后重试。")
         return session
 
+    def ensure_local_admin() -> None:
+        """Bootstrap the local emergency administrator account."""
+
+        username = (settings.admin_username or "admin").strip() or "admin"
+        password = settings.admin_password
+        existing = db.get_user_by_source_external("local", username)
+        if existing is None:
+            generated = not password
+            if generated:
+                password = new_secret(9)
+            db.create_local_user(
+                username,
+                hash_password(password or ""),
+                display_name="本地管理员",
+                is_platform_admin=True,
+            )
+            if generated:
+                password_file = settings.data_dir / "admin-initial-password.txt"
+                try:
+                    password_file.write_text(
+                        f"username={username}\npassword={password}\n", encoding="utf-8"
+                    )
+                    logger.warning(
+                        "Created local emergency admin %s; initial password written to %s",
+                        username,
+                        password_file,
+                    )
+                except OSError:
+                    logger.warning("Created local emergency admin %s (set TRACEBOARD_ADMIN_PASSWORD to reset)", username)
+        elif password and not verify_password(password, str(existing.get("password_hash") or "")):
+            db.update_local_user_password(existing["id"], hash_password(password))
+
+    def build_user_session_payload(
+        user_row: dict[str, Any], team_id: str | None = None
+    ) -> dict[str, Any]:
+        user_public = public_user(user_row)
+        team = db.get_team(team_id) if team_id else None
+        if team is None:
+            teams = db.list_user_teams(user_row["id"])
+            team = teams[0] if teams else None
+        if team is not None:
+            payload = team_session_payload(team)
+            payload["user"] = user_public
+            payload["user_id"] = user_row["id"]
+            payload["auth_kind"] = "user"
+            payload["demo"] = False
+            return payload
+        return {
+            "user_id": user_row["id"],
+            "auth_kind": "user",
+            "user": user_public,
+            "token": "",
+            "base_url": default_base_url(),
+            "workspace_key": "",
+            "demo": False,
+        }
+
     ensure_legacy_team()
+    ensure_local_admin()
 
     def new_client(payload: dict[str, Any]) -> PingCodeClient:
         return PingCodeClient(
@@ -716,6 +841,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             ) as client:
                 myself = await client.myself()
             user = _public_user(myself)
+            pc_user = ensure_pingcode_user(user)
         except UpstreamError as exc:
             if exc.status_code != 403:
                 raise
@@ -738,6 +864,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             payload["base_url"] = base_url
             payload["demo"] = False
             payload["user"] = team_owner_user(bound_team, payload)
+            owner_user = payload["user"] if isinstance(payload["user"], dict) else {}
+            pc_owner = ensure_pingcode_user(owner_user)
+            if pc_owner is not None:
+                payload["user_id"] = pc_owner["id"]
+                db.ensure_team_owner(bound_team["id"], pc_owner["id"])
             return create_session_response(payload)
         db.purge_expired_sessions()
         team = ensure_legacy_team()
@@ -752,6 +883,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             payload["base_url"] = base_url
             payload["demo"] = False
             payload["user"] = user
+            if pc_user is not None:
+                payload["user_id"] = pc_user["id"]
+                payload["auth_kind"] = "pingcode"
+                if team_owner_id(team) == str(user.get("id") or ""):
+                    db.ensure_team_owner(team["id"], pc_user["id"])
         else:
             workspace_key = workspace_key_for(base_url)
             db.ensure_workspace(workspace_key)
@@ -762,6 +898,53 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "demo": False,
                 "user": user,
             }
+            if pc_user is not None:
+                payload["user_id"] = pc_user["id"]
+                payload["auth_kind"] = "pingcode"
+        return create_session_response(payload)
+
+    @app.post("/api/auth/login")
+    async def account_login(body: AuthLogin) -> JSONResponse:
+        """Login with a local emergency admin or an LDAP/AD account."""
+
+        username = body.username.strip()
+        password = body.password
+        local_user = db.get_user_by_source_external("local", username)
+        if local_user is not None:
+            if not verify_password(password, str(local_user.get("password_hash") or "")):
+                raise AppError(401, "INVALID_CREDENTIALS", "用户名或密码错误。")
+            user_row = local_user
+        else:
+            if not ldap_auth.ldap_configured(settings):
+                raise AppError(
+                    401,
+                    "INVALID_CREDENTIALS",
+                    "用户名或密码错误；或尚未配置 LDAP/AD 登录。",
+                )
+            try:
+                identity = await asyncio.to_thread(
+                    ldap_auth.authenticate, settings, username, password
+                )
+            except ldap_auth.LdapUnavailable as exc:
+                raise AppError(
+                    503,
+                    "LDAP_UNAVAILABLE",
+                    f"LDAP/AD 登录服务暂不可用：{exc}。可稍后重试，或使用本地管理员账号登录。",
+                ) from exc
+            if identity is None:
+                raise AppError(401, "INVALID_CREDENTIALS", "用户名或密码错误，或该账号无权登录。")
+            user_row = db.upsert_external_user(
+                "ldap",
+                identity.external_id,
+                identity.username,
+                identity.display_name,
+                identity.email,
+            )
+        if str(user_row.get("status") or "active") != "active":
+            raise AppError(403, "USER_DISABLED", "该账号已停用，请联系管理员。")
+        db.touch_user_login(user_row["id"])
+        db.purge_expired_sessions()
+        payload = build_user_session_payload(user_row)
         return create_session_response(payload)
 
     @app.post("/api/session/demo")
@@ -850,6 +1033,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             ) as client:
                 myself = await client.myself()
             user = _public_user(myself)
+        reauth_user_id = (
+            str(locals().get("current", {}).get("user_id") or "")
+            if reauth_user is not None
+            else ""
+        )
+        if reauth_user_id:
+            account = db.get_user(reauth_user_id)
+        else:
+            account = ensure_pingcode_user(user)
         db.purge_expired_sessions()
         db.ensure_workspace(workspace_key)
         payload = {
@@ -859,6 +1051,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "demo": False,
             "user": user,
         }
+        if account is not None:
+            payload["user_id"] = account["id"]
+            payload["auth_kind"] = "user" if reauth_user_id else "pingcode"
         # Verify the project/product read permissions before storing the PAT as
         # the credential that will serve anonymous viewers.
         projects, products, _ = await fetch_catalog(payload)
@@ -875,6 +1070,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             db.update_team_sealed_token(team["id"], sealed)
             payload["workspace_key"] = team["workspace_key"]
             payload["active_team_id"] = team["id"]
+            if account is not None and team_owner_id(team) == str(user.get("id") or ""):
+                db.ensure_team_owner(team["id"], account["id"])
         permission_checks = [
             {
                 "key": "identity",
@@ -934,6 +1131,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         payload = team_session_payload(team)
         payload["user"] = session.get("user")
         payload["demo"] = False
+        account_kind = str(session.get("auth_kind") or "pingcode")
+        if session.get("user_id"):
+            payload["user_id"] = session.get("user_id")
+            payload["auth_kind"] = account_kind
         session_token = str(session.get("token") or "")
         # Per-team credentials stay authoritative when they still work. But if a
         # team's stored PAT is dead (expired/revoked/lost scope), an owner who
@@ -942,7 +1143,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # Probe the stored token and fall back to the owner's session token,
         # healing the stale team credential in place.
         if (
-            session_token
+            account_kind != "user"
+            and session_token
             and session_token != str(payload.get("token") or "")
             and str(session.get("base_url") or "") == str(team.get("base_url") or "")
             and can_manage_team(team, session)
@@ -997,9 +1199,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         workspace_key = f"team:{team_id}"
         db.ensure_workspace(workspace_key)
         user = session.get("user") if isinstance(session.get("user"), dict) else {}
+        # Account sessions hold per-team data tokens only transiently; a new
+        # team must start with its own blank credential, not inherit the token
+        # currently loaded for another team.
+        initial_token = "" if session.get("auth_kind") == "user" else str(session.get("token") or "")
         sealed_payload = {
-            "token": str(session.get("token") or ""),
-            "base_url": str(session.get("base_url") or ""),
+            "token": initial_token,
+            "base_url": str(session.get("base_url") or default_base_url()),
             "workspace_key": workspace_key,
             "demo": False,
             "user": user,
@@ -1016,7 +1222,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             str(user.get("id") or ""),
             str(user.get("name") or ""),
         )
+        if session.get("user_id"):
+            db.ensure_team_owner(team_id, str(session["user_id"]))
         payload = {**sealed_payload, "active_team_id": team_id}
+        if session.get("user_id"):
+            payload["user_id"] = session.get("user_id")
+            payload["auth_kind"] = session.get("auth_kind") or "pingcode"
         return create_session_response(payload)
 
     @app.put("/api/teams/{team_id}")

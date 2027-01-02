@@ -1993,3 +1993,192 @@ def test_owner_switching_to_team_with_expired_credential_falls_back_and_heals(cl
     anonymous = client.get("/api/board", headers={"X-Team-Key": team_id})
     assert anonymous.status_code == 409
     assert anonymous.json()["error"]["code"] == "SETTINGS_REQUIRED"
+
+
+def test_local_admin_account_login_and_team_data_source_setup(client, monkeypatch):
+    settings = client.app.state.settings
+    password_file = settings.data_dir / "admin-initial-password.txt"
+    assert password_file.exists()
+    stored = dict(
+        line.split("=", 1) for line in password_file.read_text(encoding="utf-8").splitlines() if "=" in line
+    )
+    assert stored["username"] == "admin"
+
+    monkeypatch.setattr(main_module, "PingCodeClient", FakePingCodeClient)
+    anonymous = client.get("/api/session").json()
+    assert anonymous["login_methods"] == {"local_admin": True, "ldap": False, "pingcode": True}
+
+    bad = client.post("/api/auth/login", json={"username": "admin", "password": "wrong-password"})
+    assert bad.status_code == 401
+    assert bad.json()["error"]["code"] == "INVALID_CREDENTIALS"
+
+    login = client.post(
+        "/api/auth/login", json={"username": "admin", "password": stored["password"]}
+    )
+    assert login.status_code == 200, login.text
+    body = login.json()
+    assert body["auth_kind"] == "user"
+    assert body["user"]["name"] == "本地管理员"
+    assert body["active_team"] is None
+    headers = {"X-CSRF-Token": body["csrf_token"]}
+
+    created = client.post(
+        "/api/teams", json={"name": "账号登录团队", "description": ""}, headers=headers
+    )
+    assert created.status_code == 200, created.text
+    team = created.json()["active_team"]
+    assert team["can_manage"] is True
+    headers = {"X-CSRF-Token": created.json()["csrf_token"]}
+
+    # A fresh account-created team starts without a PingCode token; the owner
+    # supplies one via the team credential endpoint before catalog loading.
+    catalog_before = client.get("/api/catalog?refresh=true")
+    assert catalog_before.status_code == 401
+    assert catalog_before.json()["error"]["code"] == "PINGCODE_UNAUTHORIZED"
+    bound = client.put(
+        f"/api/teams/{team['id']}/credential",
+        json={"token": FakePingCodeClient.valid_token},
+        headers=headers,
+    )
+    assert bound.status_code == 200, bound.text
+
+    switched = client.post(
+        "/api/session/team", json={"team_id": team["id"]}, headers=headers
+    )
+    assert switched.status_code == 200, switched.text
+    headers = {"X-CSRF-Token": switched.json()["csrf_token"]}
+    catalog = client.get("/api/catalog?refresh=true")
+    assert catalog.status_code == 200, catalog.text
+    assert len(catalog.json()["projects"]) == 3
+    saved = client.put(
+        "/api/settings", json=FakePingCodeClient.payload["settings"], headers=headers
+    )
+    assert saved.status_code == 200, saved.text
+    synced = client.post("/api/sync", headers=headers)
+    assert synced.status_code == 200, synced.text
+    assert synced.json()["items"] == 46
+
+
+def test_ldap_account_login_provisions_user_and_reports_unavailable(client, monkeypatch):
+    from app.ldap_auth import LdapIdentity, LdapUnavailable
+
+    monkeypatch.setattr(main_module.ldap_auth, "ldap_configured", lambda _settings: True)
+
+    calls: list[tuple[str, str]] = []
+
+    def fake_authenticate(_settings, username, password):
+        calls.append((username, password))
+        if username == "boom":
+            raise LdapUnavailable("无法连接 LDAP 服务器")
+        if username == "zhangsan" and password == "domain-pass":
+            return LdapIdentity(
+                external_id="guid-zhangsan",
+                username="zhangsan",
+                display_name="张三",
+                email="zhangsan@corp.local",
+            )
+        return None
+
+    monkeypatch.setattr(main_module.ldap_auth, "authenticate", fake_authenticate)
+
+    wrong = client.post("/api/auth/login", json={"username": "zhangsan", "password": "nope"})
+    assert wrong.status_code == 401
+    assert wrong.json()["error"]["code"] == "INVALID_CREDENTIALS"
+
+    down = client.post("/api/auth/login", json={"username": "boom", "password": "anything"})
+    assert down.status_code == 503
+    assert down.json()["error"]["code"] == "LDAP_UNAVAILABLE"
+
+    login = client.post(
+        "/api/auth/login", json={"username": "zhangsan", "password": "domain-pass"}
+    )
+    assert login.status_code == 200, login.text
+    body = login.json()
+    user_id = body["user"]["id"]
+    assert body["user"]["name"] == "张三"
+    assert body["user"]["email"] == "zhangsan@corp.local"
+    assert body["auth_kind"] == "user"
+    assert body["login_methods"]["ldap"] is True
+    headers = {"X-CSRF-Token": body["csrf_token"]}
+
+    # LDAP users are auto-provisioned once and reuse the same local record.
+    assert client.delete("/api/session", headers=headers).status_code == 200
+    again = client.post(
+        "/api/auth/login", json={"username": "zhangsan", "password": "domain-pass"}
+    )
+    assert again.status_code == 200
+    assert again.json()["user"]["id"] == user_id
+    db = client.app.state.db
+    ldap_users = [u for u in db.list_users() if u["source"] == "ldap"]
+    assert len(ldap_users) == 1
+    assert ldap_users[0]["external_id"] == "guid-zhangsan"
+
+
+def test_ldap_user_can_create_own_team_but_cannot_manage_others(client, monkeypatch):
+    db = client.app.state.db
+    monkeypatch.setattr(main_module, "PingCodeClient", FakePingCodeClient)
+
+    owner = db.create_local_user(
+        "alice", main_module.hash_password("alice-pass"), display_name="Alice"
+    )
+    other = db.create_local_user(
+        "bob", main_module.hash_password("bob-pass"), display_name="Bob"
+    )
+    assert owner["is_platform_admin"] == 0 and other["is_platform_admin"] == 0
+
+    login = client.post("/api/auth/login", json={"username": "alice", "password": "alice-pass"})
+    assert login.status_code == 200, login.text
+    alice_headers = {"X-CSRF-Token": login.json()["csrf_token"]}
+    created = client.post(
+        "/api/teams", json={"name": "Alice 团队", "description": ""}, headers=alice_headers
+    )
+    assert created.status_code == 200, created.text
+    alice_team = created.json()["active_team"]
+    alice_headers = {"X-CSRF-Token": created.json()["csrf_token"]}
+    assert client.delete("/api/session", headers=alice_headers).status_code == 200
+
+    # Bob creates another team and binds a token to it.
+    login = client.post("/api/auth/login", json={"username": "bob", "password": "bob-pass"})
+    bob_headers = {"X-CSRF-Token": login.json()["csrf_token"]}
+    created_bob = client.post(
+        "/api/teams", json={"name": "Bob 团队", "description": ""}, headers=bob_headers
+    )
+    bob_team = created_bob.json()["active_team"]
+    bob_headers = {"X-CSRF-Token": created_bob.json()["csrf_token"]}
+    assert (
+        client.put(
+            f"/api/teams/{bob_team['id']}/credential",
+            json={"token": FakePingCodeClient.valid_token},
+            headers=bob_headers,
+        ).status_code
+        == 200
+    )
+
+    # Alice switching to Bob's team gets a read-only session, cannot write.
+    switched = client.post(
+        "/api/session/team", json={"team_id": bob_team["id"]}, headers=bob_headers
+    )
+    # Bob's own switch first (sanity)
+    assert switched.status_code == 200
+    bob_headers = {"X-CSRF-Token": switched.json()["csrf_token"]}
+    assert client.delete("/api/session", headers=bob_headers).status_code == 200
+
+    alice_login = client.post(
+        "/api/auth/login", json={"username": "alice", "password": "alice-pass"}
+    )
+    alice_headers = {"X-CSRF-Token": alice_login.json()["csrf_token"]}
+    assert alice_login.json()["active_team"]["id"] == alice_team["id"]
+    teams = {t["id"]: t for t in client.get("/api/teams").json()["teams"]}
+    assert teams[alice_team["id"]]["can_manage"] is True
+    assert teams[bob_team["id"]]["can_manage"] is False
+
+    switched = client.post(
+        "/api/session/team", json={"team_id": bob_team["id"]}, headers=alice_headers
+    )
+    assert switched.status_code == 200, switched.text
+    alice_headers = {"X-CSRF-Token": switched.json()["csrf_token"]}
+    denied = client.put(
+        "/api/settings", json=FakePingCodeClient.payload["settings"], headers=alice_headers
+    )
+    assert denied.status_code == 403
+    assert denied.json()["error"]["code"] == "TEAM_OWNER_REQUIRED"

@@ -200,3 +200,11 @@ class SprintLeaveUpdate(BaseModel):
 
 
 BoardView = Literal["quarter", "sprint"]
+
+class AuthLogin(BaseModel):
+    """Local emergency-admin or LDAP/AD account login."""
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    username: str = Field(min_length=1, max_length=128)
+    password: str = Field(min_length=1, max_length=512)

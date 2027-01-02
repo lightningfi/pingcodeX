@@ -38,6 +38,25 @@ class Settings:
     pingcode_timeout_seconds: float = 30.0
     pingcode_max_retries: int = 4
     catalog_cache_seconds: int = 300
+    # Local emergency administrator (username/password login, no LDAP needed).
+    admin_username: str = "admin"
+    admin_password: str | None = None
+    # LDAP / Active Directory account login (LDAP v3 over LDAPS or StartTLS).
+    ldap_url: str = ""
+    ldap_base_dn: str = ""
+    ldap_bind_dn: str = ""
+    ldap_bind_password: str = ""
+    ldap_user_filter: str = "(|(sAMAccountName={username})(userPrincipalName={username}))"
+    ldap_user_dn_template: str = ""
+    ldap_attr_username: str = "sAMAccountName"
+    ldap_attr_display_name: str = "displayName"
+    ldap_attr_email: str = "mail"
+    ldap_attr_external_id: str = ""
+    ldap_required_group_dn: str = ""
+    ldap_tls_verify: bool = True
+    ldap_tls_ca_cert: str = ""
+    ldap_start_tls: bool = False
+    ldap_connect_timeout: float = 6.0
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -63,4 +82,23 @@ class Settings:
             ),
             pingcode_max_retries=_env_int("PINGCODE_MAX_RETRIES", 4),
             catalog_cache_seconds=_env_int("CATALOG_CACHE_SECONDS", 300),
+            admin_username=(os.environ.get("TRACEBOARD_ADMIN_USERNAME") or "admin").strip() or "admin",
+            admin_password=(os.environ.get("TRACEBOARD_ADMIN_PASSWORD") or "").strip() or None,
+            ldap_url=(os.environ.get("LDAP_SERVER_URL") or "").strip(),
+            ldap_base_dn=(os.environ.get("LDAP_BASE_DN") or "").strip(),
+            ldap_bind_dn=(os.environ.get("LDAP_BIND_DN") or "").strip(),
+            ldap_bind_password=os.environ.get("LDAP_BIND_PASSWORD") or "",
+            ldap_user_filter=(
+                os.environ.get("LDAP_USER_FILTER") or "(|(sAMAccountName={username})(userPrincipalName={username}))"
+            ).strip(),
+            ldap_user_dn_template=(os.environ.get("LDAP_USER_DN_TEMPLATE") or "").strip(),
+            ldap_attr_username=(os.environ.get("LDAP_USERNAME_ATTR") or "sAMAccountName").strip(),
+            ldap_attr_display_name=(os.environ.get("LDAP_DISPLAY_NAME_ATTR") or "displayName").strip(),
+            ldap_attr_email=(os.environ.get("LDAP_EMAIL_ATTR") or "mail").strip(),
+            ldap_attr_external_id=(os.environ.get("LDAP_EXTERNAL_ID_ATTR") or "").strip(),
+            ldap_required_group_dn=(os.environ.get("LDAP_REQUIRED_GROUP_DN") or "").strip(),
+            ldap_tls_verify=_env_bool("LDAP_TLS_VERIFY", True),
+            ldap_tls_ca_cert=(os.environ.get("LDAP_CA_CERT") or "").strip(),
+            ldap_start_tls=_env_bool("LDAP_START_TLS", False),
+            ldap_connect_timeout=float(os.environ.get("LDAP_CONNECT_TIMEOUT_SECONDS", "6")),
         )

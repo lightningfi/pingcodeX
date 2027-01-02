@@ -8,6 +8,7 @@ import {
   Settings2,
   ShieldCheck,
   Sparkles,
+  UserRound,
 } from "lucide-react";
 import { api, errorMessage, setCsrfToken } from "../api";
 import { Brand } from "../components/Brand";
@@ -170,6 +171,36 @@ export function RoleEntryPage({
           <div className="role-choice-list">
             <button
               type="button"
+              className="role-choice role-choice-account"
+              data-testid="entry-account-login"
+              onClick={() => navigate(session.authenticated ? "/teams" : "/login")}
+            >
+              <span className="role-choice-icon">
+                <UserRound size={24} aria-hidden="true" />
+              </span>
+              <span className="role-choice-copy">
+                <span className="role-choice-head">
+                  <strong>{session.authenticated ? "管理团队" : "账号登录"}</strong>
+                  <em>
+                    {session.authenticated
+                      ? "选择团队"
+                      : session.login_methods?.ldap
+                        ? "LDAP / AD · 本地管理员"
+                        : "本地管理员"}
+                  </em>
+                </span>
+                <span className="role-choice-desc">
+                  使用企业 LDAP / AD 域账号（或本地应急管理员）登录，管理团队、配置数据源令牌、项目映射与白板；
+                  团队成员仍无需登录，直接打开团队看板链接。
+                </span>
+                <span className="role-choice-foot">
+                  {session.authenticated ? "进入团队列表" : "使用账号登录"}
+                  <ArrowRight size={15} aria-hidden="true" />
+                </span>
+              </span>
+            </button>
+            <button
+              type="button"
               className="role-choice role-choice-master"
               data-testid="entry-scrum-master"
               onClick={enterScrumMaster}
@@ -179,12 +210,12 @@ export function RoleEntryPage({
               </span>
               <span className="role-choice-copy">
                 <span className="role-choice-head">
-                  <strong>Scrum Master</strong>
-                  <em>{configured ? (session.authenticated ? "选择团队" : "登录入口") : "首次配置"}</em>
+                  <strong>Scrum Master（PingCode 令牌）</strong>
+                  <em>{configured ? (session.authenticated ? "选择团队" : "令牌登录") : "首次配置"}</em>
                 </span>
                 <span className="role-choice-desc">
-                  登录后选择团队，进入该团队的工作台，或配置它自己的个人令牌、任务关系、
-                  交付关系来源、白板和数据刷新。
+                  使用 PingCode 个人访问令牌登录（兼容旧入口与首次初始化）：选择团队后进入工作台，
+                  或配置该团队自己的个人令牌、任务关系、交付关系来源、白板和数据刷新。
                 </span>
                 <span className="role-choice-foot">
                   {configured

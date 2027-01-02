@@ -104,3 +104,33 @@ class TokenCipher:
         """Release key material held in memory (used only by tests)."""
 
         self._fernet = Fernet(Fernet.generate_key())
+
+
+def hash_password(password: str) -> str:
+    """Hash a local account password with scrypt (stdlib, no extra dependency)."""
+
+    salt = secrets.token_bytes(16)
+    derived = hashlib.scrypt(
+        password.encode("utf-8"), salt=salt, n=2**14, r=8, p=1, dklen=32
+    )
+    return "scrypt$16384$8$1$" + base64.b64encode(salt).decode("ascii") + "$" + base64.b64encode(derived).decode("ascii")
+
+
+def verify_password(password: str, stored: str) -> bool:
+    try:
+        scheme, n_raw, r_raw, p_raw, salt_b64, hash_b64 = stored.split("$", 5)
+        if scheme != "scrypt":
+            return False
+        salt = base64.b64decode(salt_b64)
+        expected = base64.b64decode(hash_b64)
+        derived = hashlib.scrypt(
+            password.encode("utf-8"),
+            salt=salt,
+            n=int(n_raw),
+            r=int(r_raw),
+            p=int(p_raw),
+            dklen=len(expected),
+        )
+        return secrets.compare_digest(derived, expected)
+    except Exception:
+        return False

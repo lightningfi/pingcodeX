@@ -136,6 +136,11 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ token, base_url: baseUrl || null }),
     }),
+  accountLogin: (username: string, password: string) =>
+    request<AuthSession>("/auth/login", {
+      method: "POST",
+      body: JSON.stringify({ username, password }),
+    }),
   setupConnect: (token: string, baseUrl?: string) =>
     request<SetupConnectResponse>("/setup/connect", {
       method: "POST",

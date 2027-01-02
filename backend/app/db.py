@@ -4,6 +4,7 @@ import json
 import sqlite3
 import threading
 import time
+import uuid
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
@@ -229,6 +230,30 @@ class Database:
                     updated_by_id TEXT NOT NULL DEFAULT '',
                     updated_by_name TEXT NOT NULL DEFAULT ''
                 );
+                CREATE TABLE IF NOT EXISTS users (
+                    id TEXT PRIMARY KEY,
+                    username TEXT NOT NULL,
+                    username_norm TEXT NOT NULL UNIQUE,
+                    display_name TEXT NOT NULL DEFAULT '',
+                    email TEXT NOT NULL DEFAULT '',
+                    source TEXT NOT NULL DEFAULT 'local',
+                    external_id TEXT NOT NULL DEFAULT '',
+                    password_hash TEXT NOT NULL DEFAULT '',
+                    is_platform_admin INTEGER NOT NULL DEFAULT 0,
+                    status TEXT NOT NULL DEFAULT 'active',
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL,
+                    last_login_at REAL
+                );
+                CREATE INDEX IF NOT EXISTS idx_users_source_external
+                    ON users(source, external_id);
+                CREATE TABLE IF NOT EXISTS team_members (
+                    team_id TEXT NOT NULL,
+                    user_id TEXT NOT NULL,
+                    role TEXT NOT NULL DEFAULT 'member',
+                    created_at REAL NOT NULL,
+                    PRIMARY KEY (team_id, user_id)
+                );
                 """
             )
             # Migration: teams gained an immutable owner (creator) distinct from
@@ -257,6 +282,55 @@ class Database:
                 "created_by_name = configured_by_name "
                 "WHERE (created_by_id IS NULL OR created_by_id = '') AND configured_by_id != ''"
             )
+            # Migration (users): every team's historical creator becomes a
+            # pingcode-sourced user with an owner membership row.
+            for team_row in conn.execute(
+                "SELECT id, created_by_id, created_by_name, created_at FROM teams "
+                "WHERE created_by_id IS NOT NULL AND created_by_id != ''"
+            ).fetchall():
+                has_owner = conn.execute(
+                    "SELECT 1 FROM team_members WHERE team_id = ? AND role = 'owner' LIMIT 1",
+                    (team_row["id"],),
+                ).fetchone()
+                if has_owner:
+                    continue
+                external = str(team_row["created_by_id"])
+                existing_user = conn.execute(
+                    "SELECT id FROM users WHERE source = 'pingcode' AND external_id = ?",
+                    (external,),
+                ).fetchone()
+                if existing_user is not None:
+                    user_id = existing_user["id"]
+                else:
+                    user_id = "u-" + uuid.uuid4().hex[:12]
+                    base_username = str(team_row["created_by_name"] or "pingcode-user").strip()[:48] or "pingcode-user"
+                    username = base_username
+                    suffix = 1
+                    while conn.execute(
+                        "SELECT 1 FROM users WHERE username_norm = ?", (username.lower(),)
+                    ).fetchone():
+                        suffix += 1
+                        username = f"{base_username}-{suffix}"
+                    created_at = float(team_row["created_at"] or time.time())
+                    conn.execute(
+                        "INSERT INTO users(id, username, username_norm, display_name, email, "
+                        "source, external_id, password_hash, is_platform_admin, status, "
+                        "created_at, updated_at) VALUES (?, ?, ?, ?, '', 'pingcode', ?, '', 0, 'active', ?, ?)",
+                        (
+                            user_id,
+                            username,
+                            username.lower(),
+                            str(team_row["created_by_name"] or username),
+                            external,
+                            created_at,
+                            created_at,
+                        ),
+                    )
+                conn.execute(
+                    "INSERT OR IGNORE INTO team_members(team_id, user_id, role, created_at) "
+                    "VALUES (?, ?, 'owner', ?)",
+                    (team_row["id"], user_id, float(team_row["created_at"] or time.time())),
+                )
             # Migration (R10): pre-quarter single shared whiteboards become legacy
             # team docs with quarter=''; the first team-quarter access adopts them.
             conn.execute(
@@ -505,6 +579,228 @@ class Database:
                 (workspace_key, board_id),
             )
         return cursor.rowcount > 0
+
+    # ------------------------------------------------------------------- users
+    def get_user(self, user_id: str) -> dict[str, Any] | None:
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+        return dict(row) if row else None
+
+    def get_user_by_username(self, username: str) -> dict[str, Any] | None:
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM users WHERE username_norm = ?", ((username or "").strip().lower(),)
+            ).fetchone()
+        return dict(row) if row else None
+
+    def get_user_by_source_external(
+        self, source: str, external_id: str
+    ) -> dict[str, Any] | None:
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM users WHERE source = ? AND external_id = ?",
+                (source, str(external_id)),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def list_users(self) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM users ORDER BY created_at ASC, username ASC"
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def _unique_username(self, conn: sqlite3.Connection, desired: str, suffix: str = "") -> str:
+        base = (desired or "user").strip()[:48] or "user"
+        candidate = base
+        index = 1
+        while conn.execute(
+            "SELECT 1 FROM users WHERE username_norm = ?", (candidate.lower(),)
+        ).fetchone():
+            index += 1
+            candidate = f"{base}-{suffix or 'u'}{index}"
+        return candidate
+
+    def create_local_user(
+        self,
+        username: str,
+        password_hash: str,
+        display_name: str = "",
+        is_platform_admin: bool = False,
+        now: float | None = None,
+    ) -> dict[str, Any]:
+        now = now if now is not None else time.time()
+        user_id = "u-" + uuid.uuid4().hex[:12]
+        with self._lock, self._connect() as conn:
+            normalized = (username or "").strip()
+            if not normalized:
+                raise ValueError("username required")
+            conn.execute(
+                "INSERT INTO users(id, username, username_norm, display_name, email, source, "
+                "external_id, password_hash, is_platform_admin, status, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, '', 'local', ?, ?, ?, 'active', ?, ?)",
+                (
+                    user_id,
+                    normalized,
+                    normalized.lower(),
+                    display_name or normalized,
+                    normalized,
+                    password_hash,
+                    int(bool(is_platform_admin)),
+                    now,
+                    now,
+                ),
+            )
+        row = self.get_user(user_id)
+        assert row is not None
+        return row
+
+    def update_local_user_password(
+        self, user_id: str, password_hash: str, now: float | None = None
+    ) -> None:
+        now = now if now is not None else time.time()
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?",
+                (password_hash, now, user_id),
+            )
+
+    def update_user_profile(
+        self,
+        user_id: str,
+        display_name: str,
+        email: str,
+        now: float | None = None,
+    ) -> None:
+        now = now if now is not None else time.time()
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "UPDATE users SET display_name = ?, email = ?, updated_at = ? WHERE id = ?",
+                (display_name or "", email or "", now, user_id),
+            )
+
+    def touch_user_login(self, user_id: str, now: float | None = None) -> None:
+        now = now if now is not None else time.time()
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "UPDATE users SET last_login_at = ?, updated_at = ? WHERE id = ?",
+                (now, now, user_id),
+            )
+
+    def upsert_external_user(
+        self,
+        source: str,
+        external_id: str,
+        username: str,
+        display_name: str = "",
+        email: str = "",
+        is_platform_admin: bool = False,
+        now: float | None = None,
+    ) -> dict[str, Any]:
+        """Find-or-create a user for an external identity (PingCode / LDAP)."""
+
+        now = now if now is not None else time.time()
+        external = str(external_id or "").strip()
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM users WHERE source = ? AND external_id = ?",
+                (source, external),
+            ).fetchone()
+            if row is not None:
+                user_id = row["id"]
+                conn.execute(
+                    "UPDATE users SET display_name = ?, email = ?, updated_at = ? "
+                    "WHERE id = ? AND (display_name != ? OR email != ?)",
+                    (
+                        display_name or row["display_name"],
+                        email or row["email"],
+                        now,
+                        user_id,
+                        display_name or row["display_name"],
+                        email or row["email"],
+                    ),
+                )
+            else:
+                user_id = "u-" + uuid.uuid4().hex[:12]
+                chosen = self._unique_username(conn, username or external or source, suffix=source)
+                conn.execute(
+                    "INSERT INTO users(id, username, username_norm, display_name, email, source, "
+                    "external_id, password_hash, is_platform_admin, status, created_at, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, '', ?, 'active', ?, ?)",
+                    (
+                        user_id,
+                        chosen,
+                        chosen.lower(),
+                        display_name or username or external,
+                        email or "",
+                        source,
+                        external,
+                        int(bool(is_platform_admin)),
+                        now,
+                        now,
+                    ),
+                )
+        saved = self.get_user(user_id)
+        assert saved is not None
+        return saved
+
+    # ------------------------------------------------------------ team members
+    def get_team_member_role(self, team_id: str, user_id: str) -> str | None:
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT role FROM team_members WHERE team_id = ? AND user_id = ?",
+                (team_id, user_id),
+            ).fetchone()
+        return str(row["role"]) if row else None
+
+    def add_team_member(
+        self,
+        team_id: str,
+        user_id: str,
+        role: str = "member",
+        now: float | None = None,
+    ) -> None:
+        now = now if now is not None else time.time()
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "INSERT INTO team_members(team_id, user_id, role, created_at) "
+                "VALUES (?, ?, ?, ?) "
+                "ON CONFLICT(team_id, user_id) DO UPDATE SET role = excluded.role",
+                (team_id, user_id, role, now),
+            )
+
+    def ensure_team_owner(self, team_id: str, user_id: str, now: float | None = None) -> None:
+        now = now if now is not None else time.time()
+        with self._lock, self._connect() as conn:
+            existing = conn.execute(
+                "SELECT role FROM team_members WHERE team_id = ? AND user_id = ?",
+                (team_id, user_id),
+            ).fetchone()
+            if existing is None:
+                conn.execute(
+                    "INSERT INTO team_members(team_id, user_id, role, created_at) VALUES (?, ?, 'owner', ?)",
+                    (team_id, user_id, now),
+                )
+
+    def list_team_members(self, team_id: str) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT m.team_id, m.user_id, m.role, m.created_at, u.username, u.display_name, "
+                "u.email, u.source FROM team_members m JOIN users u ON u.id = m.user_id "
+                "WHERE m.team_id = ? ORDER BY m.created_at ASC",
+                (team_id,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def list_user_teams(self, user_id: str) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT t.* FROM teams t JOIN team_members m ON m.team_id = t.id "
+                "WHERE m.user_id = ? AND m.role IN ('owner', 'admin') "
+                "ORDER BY t.created_at ASC, t.name ASC",
+                (user_id,),
+            ).fetchall()
+        return [dict(row) for row in rows]
 
     # ------------------------------------------------------------------- teams
     def list_teams(self) -> list[dict[str, Any]]:
